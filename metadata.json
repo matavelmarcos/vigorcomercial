@@ -1,0 +1,6 @@
+{
+  "name": "Vigor Comercial Lda — Gestão de Mensagens",
+  "description": "Painel de campanhas WhatsApp, SMS e e-mail da Vigor Comercial Lda com fila de envio em horário comercial e gestão de cancelamentos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

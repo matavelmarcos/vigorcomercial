@@ -1,0 +1,6 @@
+.env
+.env.*
+!.env.example
+data.json
+node_modules/
+npm-debug.log*

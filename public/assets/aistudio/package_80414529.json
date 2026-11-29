@@ -1,0 +1,15 @@
+{
+  "name": "vigor-messaging-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Painel inicial de campanhas WhatsApp, SMS e email da Vigor Comercial Lda",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "dev": "node --watch server.js", "test": "node --test" },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "nodemailer": "^6.10.0",
+    "twilio": "^5.4.0"
+  }
+}

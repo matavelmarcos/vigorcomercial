@@ -470,6 +470,12 @@ app.post(
       entry?: Array<{
         changes?: Array<{
           value?: {
+            statuses?: Array<{
+              id?: string;
+              status?: string;
+              recipient_id?: string;
+              errors?: Array<{ code?: number; title?: string; message?: string }>;
+            }>;
             messages?: Array<{
               from?: string;
               text?: { body?: string };
@@ -493,6 +499,9 @@ app.post(
     let changed = false;
     for (const entry of payload.entry || []) {
       for (const change of entry.changes || []) {
+        for (const st of change.value?.statuses || []) {
+          console.log("WA STATUS", st.status, st.recipient_id, st.id, JSON.stringify(st.errors || []));
+        }
         for (const message of change.value?.messages || []) {
           const text =
             message.text?.body ||

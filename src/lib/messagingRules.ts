@@ -199,7 +199,7 @@ export function localParts(
 
 // Horário de envio: [início, fim) em minutos. Dia ausente = fechado.
 const HOURS: Record<string, [number, number]> = {
-  Mon: [8 * 60, 19 * 60],
+  Mon: [6 * 60, 19 * 60],
   Tue: [8 * 60, 19 * 60],
   Wed: [8 * 60, 19 * 60],
   Thu: [8 * 60, 19 * 60],

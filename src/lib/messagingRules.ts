@@ -110,6 +110,13 @@ export function isOptOutRequest(value: string | undefined | null): boolean {
   return (OPT_OUT_KEYWORDS as readonly string[]).includes(command);
 }
 
+// Números de telefone são comparados sem o "+" inicial: o WhatsApp envia o número
+// de quem responde só com dígitos (258873986667), mas as campanhas guardam +258873986667.
+function sameAddress(channel: Channel, a: string, b: string): boolean {
+  if (channel === "email") return a === b;
+  return a.replace(/^\+/, "") === b.replace(/^\+/, "");
+}
+
 export function isOptedOut(
   db: Pick<DatabaseSchema, "optOuts">,
   channel: Channel,
@@ -117,7 +124,9 @@ export function isOptedOut(
 ): boolean {
   const normalized = normalizeAddress(channel, address);
   return db.optOuts.some(
-    (entry) => entry.channel === channel && entry.normalizedAddress === normalized
+    (entry) =>
+      entry.channel === channel &&
+      sameAddress(channel, entry.normalizedAddress, normalized)
   );
 }
 
@@ -199,7 +208,7 @@ export function localParts(
 
 // Horário de envio: [início, fim) em minutos. Dia ausente = fechado.
 const HOURS: Record<string, [number, number]> = {
-  Mon: [6 * 60, 19 * 60],
+  Mon: [8 * 60, 19 * 60],
   Tue: [8 * 60, 19 * 60],
   Wed: [8 * 60, 19 * 60],
   Thu: [8 * 60, 19 * 60],

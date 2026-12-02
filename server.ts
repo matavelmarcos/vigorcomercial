@@ -32,6 +32,7 @@ import {
   sendTemplateMessage,
 } from "./whatsapp.ts";
 import type { TemplateInfo } from "./whatsapp.ts";
+import { toE164 } from "./src/lib/phone.ts";
 import {
   findSimilarTemplates,
   blocksNewTemplate,
@@ -470,12 +471,6 @@ app.post(
       entry?: Array<{
         changes?: Array<{
           value?: {
-            statuses?: Array<{
-              id?: string;
-              status?: string;
-              recipient_id?: string;
-              errors?: Array<{ code?: number; title?: string; message?: string }>;
-            }>;
             messages?: Array<{
               from?: string;
               text?: { body?: string };
@@ -499,9 +494,6 @@ app.post(
     let changed = false;
     for (const entry of payload.entry || []) {
       for (const change of entry.changes || []) {
-        for (const st of change.value?.statuses || []) {
-          console.log("WA STATUS", st.status, st.recipient_id, st.id, JSON.stringify(st.errors || []));
-        }
         for (const message of change.value?.messages || []) {
           const text =
             message.text?.body ||
@@ -1032,7 +1024,7 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
     res.status(400).json({ error: "Máximo de 5000 destinatários por campanha." });
     return;
   }
-  const clean = recipients
+  const cleanRaw = recipients
     .map((r) => ({
       address: String(
         typeof r === "string"
@@ -1046,10 +1038,37 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
     }))
     .filter((r) => r.address);
 
-  if (!clean.length) {
+  if (!cleanRaw.length) {
     res.status(400).json({ error: "A lista de destinatários está vazia." });
     return;
   }
+
+  // WhatsApp e SMS: todos os números têm de ter indicativo e ficam no formato +258...
+  let clean = cleanRaw;
+  if (channel === "whatsapp" || channel === "sms") {
+    const invalid: string[] = [];
+    const fixed: typeof cleanRaw = [];
+    const seenPhones = new Set<string>();
+    for (const r of cleanRaw) {
+      const result = toE164(r.address);
+      if (!result.ok) {
+        invalid.push(`${r.address} (${result.reason})`);
+      } else if (!seenPhones.has(result.phone)) {
+        seenPhones.add(result.phone);
+        fixed.push({ ...r, address: result.phone });
+      }
+    }
+    if (invalid.length > 0) {
+      res.status(400).json({
+        error: `${invalid.length} número(s) inválido(s). Primeiro: ${invalid[0]}${
+          invalid.length > 1 ? ` — e mais ${invalid.length - 1}.` : ""
+        }`,
+      });
+      return;
+    }
+    clean = fixed;
+  }
+
   const db = readDb();
   const eligible = clean.filter((r) => !isOptedOut(db, channel as Channel, r.address));
   const excludedOptOutCount = clean.length - eligible.length;

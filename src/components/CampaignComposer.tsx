@@ -20,7 +20,15 @@ import {
   Battery,
   X,
 } from "lucide-react";
+import { readSheet } from "read-excel-file/browser";
 import { apiRequest } from "../lib/apiClient";
+import {
+  extractEmailsFromRows,
+  parseContactRows,
+  parseDelimitedText,
+  toE164,
+  type ImportProblem,
+} from "../lib/phone";
 import {
   normalizeAddress,
   withinBusinessHours,
@@ -37,6 +45,13 @@ interface CampaignComposerProps {
   status: StatusResponse | null;
   onUnauthorized: () => void;
   onCreated: () => void;
+}
+
+interface ImportReport {
+  fileName: string;
+  added: number;
+  duplicates: number;
+  problems: ImportProblem[];
 }
 
 function parseRecipientText(raw: string, channel: Channel): string[] {
@@ -75,6 +90,9 @@ export function CampaignComposer({
   const [consentConfirmed, setConsentConfirmed] = useState(true);
   const [selectedTemplate, setSelectedTemplate] =
     useState<TemplateItem | null>(null);
+
+  const [importing, setImporting] = useState(false);
+  const [importReport, setImportReport] = useState<ImportReport | null>(null);
 
   const [testModalOpen, setTestModalOpen] = useState(false);
   const [testRecipient, setTestRecipient] = useState("");
@@ -142,20 +160,64 @@ export function CampaignComposer({
     );
   }, [channel, status]);
 
-  function handleFileImport(event: ChangeEvent<HTMLInputElement>) {
+  function appendRecipients(content: string) {
+    if (!content.trim()) return;
+    setRecipientsRaw((prev) => (prev.trim() ? `${prev.trim()}\n${content}` : content));
+  }
+
+  async function handleFileImport(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = typeof reader.result === "string" ? reader.result : "";
-      if (content) {
-        setRecipientsRaw((prev) =>
-          prev.trim() ? `${prev.trim()}\n${content}` : content
-        );
-      }
-    };
-    reader.readAsText(file);
     event.target.value = "";
+    if (!file) return;
+    setError(null);
+    setImportReport(null);
+
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith(".xls")) {
+      setError(
+        "O formato antigo .xls não é suportado. No Excel, use Guardar como e escolha .xlsx ou CSV."
+      );
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError("O ficheiro é demasiado grande (máximo 5 MB).");
+      return;
+    }
+
+    setImporting(true);
+    try {
+      // Excel: lê só a primeira folha. CSV e TXT: lê o texto do ficheiro.
+      const isExcel = lowerName.endsWith(".xlsx");
+      const rows = isExcel ? ((await readSheet(file)) as unknown[][]) : null;
+      const text = isExcel ? "" : await file.text();
+
+      if (channel === "email") {
+        const emails = rows ? extractEmailsFromRows(rows) : [];
+        appendRecipients(rows ? emails.join("\n") : text);
+        setImportReport({
+          fileName: file.name,
+          added: rows ? emails.length : text.split(/[\n,;]+/).filter((v) => v.trim()).length,
+          duplicates: 0,
+          problems: [],
+        });
+        return;
+      }
+
+      const result = rows ? parseContactRows(rows) : parseDelimitedText(text);
+      appendRecipients(result.phones.join("\n"));
+      setImportReport({
+        fileName: file.name,
+        added: result.phones.length,
+        duplicates: result.duplicates,
+        problems: result.problems,
+      });
+    } catch {
+      setError(
+        "Não foi possível ler o ficheiro. Confirme que é um .xlsx válido ou um CSV/TXT."
+      );
+    } finally {
+      setImporting(false);
+    }
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -178,6 +240,27 @@ export function CampaignComposer({
       setError("Adicione pelo menos um destinatário na lista.");
       return;
     }
+
+    // WhatsApp e SMS: cada número precisa de indicativo (+258...). Guardamos o formato internacional.
+    let recipientsToSend = parsedRecipients;
+    if (channel !== "email") {
+      const invalid: string[] = [];
+      const fixed: string[] = [];
+      for (const entry of parsedRecipients) {
+        const result = toE164(entry);
+        if (result.ok) fixed.push(result.phone);
+        else invalid.push(`${entry} (${result.reason})`);
+      }
+      if (invalid.length > 0) {
+        setError(
+          `${invalid.length} número(s) inválido(s). Primeiro: ${invalid[0]}${
+            invalid.length > 1 ? ` — e mais ${invalid.length - 1}.` : ""
+          }`
+        );
+        return;
+      }
+      recipientsToSend = Array.from(new Set(fixed));
+    }
     if (!consentConfirmed) {
       setError(
         "Confirme que todos os destinatários autorizaram comunicações por este canal."
@@ -193,7 +276,7 @@ export function CampaignComposer({
           channel === "whatsapp" && selectedTemplate
             ? selectedTemplate.body
             : message.trim(),
-        recipients: parsedRecipients,
+        recipients: recipientsToSend,
       };
       if (channel === "whatsapp" && selectedTemplate) {
         payload.templateName = selectedTemplate.name;
@@ -213,6 +296,7 @@ export function CampaignComposer({
       });
       setCreatedResult(res);
       setRecipientsRaw("");
+      setImportReport(null);
       setScheduledLocal("");
     } catch (err) {
       setError(
@@ -241,6 +325,17 @@ export function CampaignComposer({
       return;
     }
 
+    let testAddress = testRecipient.trim();
+    if (channel !== "email") {
+      const result = toE164(testAddress);
+      if (!result.ok) {
+        setTestModalOpen(false);
+        setError(`Número de teste inválido: ${result.reason}`);
+        return;
+      }
+      testAddress = result.phone;
+    }
+
     setTestSending(true);
     try {
       const payload: Record<string, unknown> = {
@@ -249,7 +344,7 @@ export function CampaignComposer({
           channel === "whatsapp" && selectedTemplate
             ? selectedTemplate.body
             : message.trim(),
-        recipients: [testRecipient.trim()],
+        recipients: [testAddress],
       };
       if (channel === "whatsapp" && selectedTemplate) {
         payload.templateName = selectedTemplate.name;
@@ -504,10 +599,10 @@ export function CampaignComposer({
               </span>
               <label className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap">
                 <Upload className="h-3.5 w-3.5" />
-                <span>Escolher Lista</span>
+                <span>{importing ? "A ler..." : "Escolher Lista"}</span>
                 <input
                   type="file"
-                  accept=".csv,.txt"
+                  accept=".xlsx,.csv,.txt"
                   onChange={handleFileImport}
                   className="sr-only"
                 />
@@ -527,6 +622,45 @@ export function CampaignComposer({
             }
             className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-[#B8892E] focus:outline-none focus:ring-2 focus:ring-[#B8892E]/15"
           />
+
+          <p className="text-xs text-zinc-500 leading-relaxed">
+            {channel === "email"
+              ? "Ficheiros .xlsx, .csv ou .txt com endereços de e-mail."
+              : "Ficheiros .xlsx, .csv ou .txt. Use duas colunas, indicativo e número (por exemplo 258 e 873986667), ou uma coluna com o número completo (+258873986667). No Excel só é lida a primeira folha."}
+          </p>
+
+          {parsedRecipients.length > 5000 && (
+            <p className="text-xs font-medium text-red-700">
+              O máximo é 5000 contactos por campanha.
+            </p>
+          )}
+
+          {importReport && (
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-xs text-zinc-800 space-y-1.5">
+              <div className="font-semibold truncate">{importReport.fileName}</div>
+              <div>
+                {importReport.added} contacto(s) válido(s) adicionado(s)
+                {importReport.duplicates > 0
+                  ? ` · ${importReport.duplicates} repetido(s) ignorado(s)`
+                  : ""}
+                {importReport.problems.length > 0
+                  ? ` · ${importReport.problems.length} com erro (não adicionados)`
+                  : ""}
+              </div>
+              {importReport.problems.length > 0 && (
+                <ul className="list-disc pl-4 space-y-0.5 text-red-800">
+                  {importReport.problems.slice(0, 8).map((problem, i) => (
+                    <li key={`${problem.row}-${i}`}>
+                      Linha {problem.row}: {problem.value} — {problem.reason}
+                    </li>
+                  ))}
+                  {importReport.problems.length > 8 && (
+                    <li>… e mais {importReport.problems.length - 8}.</li>
+                  )}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-3">

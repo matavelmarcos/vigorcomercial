@@ -12,3 +12,4 @@ data.json
 .env
 data.json
 data.json.tmp
+backups/

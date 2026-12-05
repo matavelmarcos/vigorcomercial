@@ -214,7 +214,7 @@ export type Channel = "whatsapp" | "sms" | "email";
 	  Thu: [8 * 60, 19 * 60],
 	  Fri: [8 * 60, 19 * 60],
 	  Sat: [8 * 60, 23 * 60], // sábado 08:00 às 23:00
-	  // Sun: [9 * 60, 13 * 60], // tire o // para abrir ao domingo
+	  Sun: [0 * 60, 24 * 60], // tire o // para abrir ao domingo
 	};
 
 	export function withinBusinessHours(

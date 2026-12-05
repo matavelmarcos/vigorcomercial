@@ -213,8 +213,8 @@ const HOURS: Record<string, [number, number]> = {
   Wed: [8 * 60, 19 * 60],
   Thu: [8 * 60, 19 * 60],
   Fri: [8 * 60, 19 * 60],
-  Sat: [8 * 60, 23 * 60], // sábado 08:00 às 23:00
-  // Sun: [9 * 60, 13 * 60], // tire o // para abrir ao domingo
+  Sat: [8 * 60, 0 * 60], // sábado 08:00 às 23:00
+  Sun: [0 * 60, 13 * 60], // tire o // para abrir ao domingo
 };
 
 export function withinBusinessHours(

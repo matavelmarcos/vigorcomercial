@@ -7,6 +7,8 @@ export interface TemplateInfo {
   status: string;
   category: string;
   body: string;
+  // "IMAGE" se o modelo tem uma imagem no topo; null se não tem cabeçalho.
+  headerFormat?: string | null;
 }
 
 type GraphError = {
@@ -48,7 +50,7 @@ export async function listTemplates(): Promise<TemplateInfo[]> {
       status: string;
       language: string;
       category: string;
-      components?: Array<{ type: string; text?: string }>;
+      components?: Array<{ type: string; text?: string; format?: string }>;
     }>;
   };
   if (!response.ok) {
@@ -60,28 +62,78 @@ export async function listTemplates(): Promise<TemplateInfo[]> {
     language: t.language,
     category: t.category,
     body: t.components?.find((c) => c.type === "BODY")?.text || "",
+    headerFormat:
+      t.components?.find((c) => c.type === "HEADER")?.format?.toUpperCase() ||
+      null,
   }));
 }
 
+// Envia à Meta uma imagem de exemplo para a revisão de um modelo com imagem.
+// Devolve o "handle" que se usa ao criar o modelo. Precisa de WHATSAPP_APP_ID no .env.
+export async function uploadTemplateSample(
+  data: Buffer,
+  mimeType: string,
+  fileName: string
+): Promise<string> {
+  const token = process.env.WHATSAPP_TOKEN;
+  const appId = process.env.WHATSAPP_APP_ID;
+  if (!token || !appId) {
+    throw new Error(
+      "Configure WHATSAPP_TOKEN e WHATSAPP_APP_ID no ficheiro .env (o ID da app está em Definições da app, Básico)."
+    );
+  }
+  const params = new URLSearchParams({
+    file_name: fileName,
+    file_length: String(data.length),
+    file_type: mimeType,
+    access_token: token,
+  });
+  const sessionResponse = await fetch(graphUrl(`${appId}/uploads?${params}`), {
+    method: "POST",
+  });
+  const session = (await sessionResponse.json()) as GraphError & { id?: string };
+  if (!sessionResponse.ok || !session.id) {
+    throw new Error(errorText(session, "Não foi possível iniciar o envio da imagem de exemplo."));
+  }
+
+  const uploadResponse = await fetch(graphUrl(session.id), {
+    method: "POST",
+    headers: { Authorization: `OAuth ${token}`, file_offset: "0" },
+    body: data,
+  });
+  const upload = (await uploadResponse.json()) as GraphError & { h?: string };
+  if (!uploadResponse.ok || !upload.h) {
+    throw new Error(errorText(upload, "Não foi possível enviar a imagem de exemplo."));
+  }
+  return upload.h;
+}
+
 // Submete um novo modelo (só texto, sem variáveis) para aprovação, com o nome indicado.
+// Com imageHandle, o modelo leva uma imagem no topo.
 export async function createTemplate(
   body: string,
-  name: string
+  name: string,
+  imageHandle?: string
 ): Promise<{ name: string; language: string; status: string }> {
   const { token, accountId } = accountConfig();
   const language = process.env.WHATSAPP_NEW_TEMPLATE_LANG || "pt_PT";
+  const components: Array<Record<string, unknown>> = [];
+  if (imageHandle) {
+    components.push({
+      type: "HEADER",
+      format: "IMAGE",
+      example: { header_handle: [imageHandle] },
+    });
+  }
+  components.push({ type: "BODY", text: body });
+
   const response = await fetch(graphUrl(`${accountId}/message_templates`), {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      name,
-      language,
-      category: "MARKETING",
-      components: [{ type: "BODY", text: body }],
-    }),
+    body: JSON.stringify({ name, language, category: "MARKETING", components }),
   });
   const data = (await response.json()) as GraphError & { status?: string };
   if (!response.ok) {
@@ -90,15 +142,54 @@ export async function createTemplate(
   return { name, language, status: data.status || "PENDING" };
 }
 
+// Envia uma imagem para a Meta e devolve o ID. O ID dura 30 dias.
+export async function uploadMedia(
+  data: Buffer,
+  mimeType: string,
+  fileName: string
+): Promise<string> {
+  const { WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID } = process.env;
+  if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_NUMBER_ID) {
+    throw new Error("Configure WHATSAPP_TOKEN e WHATSAPP_PHONE_NUMBER_ID.");
+  }
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("file", new Blob([data], { type: mimeType }), fileName);
+  const response = await fetch(graphUrl(`${WHATSAPP_PHONE_NUMBER_ID}/media`), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` },
+    body: form,
+  });
+  const result = (await response.json()) as GraphError & { id?: string };
+  if (!response.ok || !result.id) {
+    throw new Error(errorText(result, "Não foi possível enviar a imagem para o WhatsApp."));
+  }
+  return result.id;
+}
+
 // Envia um modelo já aprovado. "to" deve ter só dígitos, com indicativo do país.
+// Se o modelo leva imagem, headerImageId é o ID devolvido por uploadMedia.
 export async function sendTemplateMessage(
   to: string,
   templateName: string,
-  language: string
+  language: string,
+  options: { headerImageId?: string } = {}
 ): Promise<unknown> {
   const { WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID } = process.env;
   if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_NUMBER_ID) {
     throw new Error("Configure WHATSAPP_TOKEN e WHATSAPP_PHONE_NUMBER_ID.");
+  }
+  const template: Record<string, unknown> = {
+    name: templateName,
+    language: { code: language },
+  };
+  if (options.headerImageId) {
+    template.components = [
+      {
+        type: "header",
+        parameters: [{ type: "image", image: { id: options.headerImageId } }],
+      },
+    ];
   }
   const response = await fetch(graphUrl(`${WHATSAPP_PHONE_NUMBER_ID}/messages`), {
     method: "POST",
@@ -111,7 +202,7 @@ export async function sendTemplateMessage(
       recipient_type: "individual",
       to,
       type: "template",
-      template: { name: templateName, language: { code: language } },
+      template,
     }),
   });
   const data = (await response.json()) as GraphError;
@@ -121,3 +212,4 @@ export async function sendTemplateMessage(
   }
   return data;
 }
+

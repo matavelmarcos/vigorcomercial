@@ -1,0 +1,170 @@
+// Imagens dos modelos de WhatsApp. Cada modelo com imagem tem uma imagem guardada
+// neste servidor (pasta template-images, fora do git). Serve de exemplo para a Meta
+// aprovar o modelo e é a imagem enviada em cada mensagem.
+
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import express from "express";
+import type { Express, Request, Response } from "express";
+import { uploadMedia } from "./whatsapp.ts";
+
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MEDIA_ID_MAX_AGE_MS = 25 * 24 * 60 * 60 * 1000;
+const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const NAME_PATTERN = /^[a-z0-9_]{1,200}$/;
+const PENDING_ID_PATTERN = /^[a-f0-9]{32}$/;
+
+export interface ImageData {
+  buffer: Buffer;
+  mime: string;
+  ext: string;
+}
+interface ImageEntry {
+  file: string;
+  mime: string;
+  mediaId?: string;
+  mediaIdAt?: number;
+}
+type ImageIndex = Record<string, ImageEntry>;
+
+const imagesDir = (dir: string) => path.join(dir, "template-images");
+const pendingDir = (dir: string) => path.join(imagesDir(dir), "pending");
+const indexFile = (dir: string) => path.join(imagesDir(dir), "index.json");
+
+function ensureDirs(dir: string): void {
+  fs.mkdirSync(pendingDir(dir), { recursive: true, mode: 0o700 });
+}
+
+// O tipo vem do conteúdo do ficheiro, nunca do que o browser diz.
+export function detectImage(buffer: Buffer): { mime: string; ext: string } | null {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { mime: "image/jpeg", ext: "jpg" };
+  }
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(png)) {
+    return { mime: "image/png", ext: "png" };
+  }
+  return null;
+}
+
+function readIndex(dir: string): ImageIndex {
+  let content: string;
+  try {
+    content = fs.readFileSync(indexFile(dir), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  const parsed = JSON.parse(content) as ImageIndex | null;
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+}
+
+function writeIndex(dir: string, index: ImageIndex): void {
+  ensureDirs(dir);
+  const tmp = `${indexFile(dir)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(index, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, indexFile(dir));
+}
+
+function cleanupPending(dir: string): void {
+  try {
+    for (const name of fs.readdirSync(pendingDir(dir))) {
+      const file = path.join(pendingDir(dir), name);
+      if (Date.now() - fs.statSync(file).mtimeMs > PENDING_MAX_AGE_MS) fs.unlinkSync(file);
+    }
+  } catch {
+    // Limpeza é só arrumação; não deve impedir o envio.
+  }
+}
+
+export function savePendingImage(dir: string, buffer: Buffer): string {
+  ensureDirs(dir);
+  cleanupPending(dir);
+  const id = crypto.randomBytes(16).toString("hex");
+  fs.writeFileSync(path.join(pendingDir(dir), `${id}.bin`), buffer, { mode: 0o600 });
+  return id;
+}
+
+export function readPendingImage(dir: string, id: string): ImageData | null {
+  if (!PENDING_ID_PATTERN.test(id)) return null;
+  try {
+    const buffer = fs.readFileSync(path.join(pendingDir(dir), `${id}.bin`));
+    const kind = detectImage(buffer);
+    return kind ? { buffer, ...kind } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function removePendingImage(dir: string, id: string): void {
+  if (!PENDING_ID_PATTERN.test(id)) return;
+  try {
+    fs.unlinkSync(path.join(pendingDir(dir), `${id}.bin`));
+  } catch {
+    // Já não existe.
+  }
+}
+
+export function saveTemplateImage(dir: string, name: string, image: ImageData): void {
+  if (!NAME_PATTERN.test(name)) throw new Error("Nome de modelo inválido.");
+  ensureDirs(dir);
+  const file = `${name}.${image.ext}`;
+  fs.writeFileSync(path.join(imagesDir(dir), file), image.buffer, { mode: 0o600 });
+  const index = readIndex(dir);
+  index[name] = { file, mime: image.mime };
+  writeIndex(dir, index);
+}
+
+export function hasTemplateImage(dir: string, name: string): boolean {
+  if (!NAME_PATTERN.test(name)) return false;
+  try {
+    const entry = readIndex(dir)[name];
+    return Boolean(entry) && fs.existsSync(path.join(imagesDir(dir), path.basename(entry.file)));
+  } catch {
+    return false;
+  }
+}
+
+// ID da imagem na Meta para usar no cabeçalho. A Meta guarda a imagem 30 dias,
+// por isso reutilizamos o ID durante 25 dias e depois enviamos de novo.
+export async function getHeaderImageId(dir: string, name: string): Promise<string | undefined> {
+  if (!NAME_PATTERN.test(name)) return undefined;
+  const entry = readIndex(dir)[name];
+  if (!entry) return undefined;
+  if (entry.mediaId && entry.mediaIdAt && Date.now() - entry.mediaIdAt < MEDIA_ID_MAX_AGE_MS) {
+    return entry.mediaId;
+  }
+  const file = path.basename(entry.file);
+  const buffer = fs.readFileSync(path.join(imagesDir(dir), file));
+  const mediaId = await uploadMedia(buffer, entry.mime, file);
+  const fresh = readIndex(dir);
+  if (fresh[name]) {
+    fresh[name] = { ...fresh[name], mediaId, mediaIdAt: Date.now() };
+    writeIndex(dir, fresh);
+  }
+  return mediaId;
+}
+
+export function registerTemplateImageRoutes(app: Express, deps: { dir: string }): void {
+  app.post(
+    "/api/template-images/pending",
+    express.raw({ type: ["image/jpeg", "image/png"], limit: MAX_IMAGE_BYTES }),
+    (req: Request, res: Response) => {
+      const body: unknown = req.body;
+      if (!Buffer.isBuffer(body) || body.length === 0) {
+        res.status(400).json({ error: "Envie uma imagem JPEG ou PNG." });
+        return;
+      }
+      if (!detectImage(body)) {
+        res.status(400).json({ error: "A imagem tem de ser JPEG ou PNG." });
+        return;
+      }
+      try {
+        res.status(201).json({ imageId: savePendingImage(deps.dir, body) });
+      } catch {
+        res.status(500).json({ error: "Não foi possível guardar a imagem." });
+      }
+    }
+  );
+}

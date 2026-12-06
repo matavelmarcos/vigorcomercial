@@ -34,6 +34,7 @@ interface TemplateOption {
   status: string;
   label?: string;
   headerFormat?: string | null;
+  hasImage?: boolean;
 }
 
 const inputClass = "mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm";
@@ -121,7 +122,9 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
   if (loading) return <p className="text-sm text-zinc-600">A carregar...</p>;
 
   const approvedTemplates = templates.filter((t) => t.status === "APPROVED");
-  const usableTemplates = approvedTemplates.filter((t) => t.headerFormat !== "IMAGE");
+  const usableTemplates = approvedTemplates.filter(
+    (t) => t.headerFormat !== "IMAGE" || t.hasImage
+  );
   const imageTemplates = approvedTemplates.length - usableTemplates.length;
   const selectedTemplate = settings
     ? `${settings.whatsapp.templateName}|${settings.whatsapp.templateLang}`
@@ -258,8 +261,8 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
                   )}
                   {imageTemplates > 0 && (
                     <p className="mt-1 text-xs text-zinc-600">
-                      {imageTemplates} modelo(s) com imagem não aparecem aqui: os parabéns ainda
-                      não enviam imagens.
+                      {imageTemplates} modelo(s) com imagem não aparecem aqui, porque a imagem não
+                      está guardada neste servidor.
                     </p>
                   )}
                   <p className="mt-1 text-xs text-zinc-600">

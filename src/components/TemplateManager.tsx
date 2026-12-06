@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, Send } from "lucide-react";
+import { ImagePlus, RefreshCw, Send, X } from "lucide-react";
 import { apiRequest } from "../lib/apiClient";
 import {
   blocksNewTemplate,
@@ -48,6 +48,16 @@ export function TemplateManager({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [label, setLabel] = useState("");
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+
+  useEffect(() => {
+    const url = imageFile ? URL.createObjectURL(imageFile) : null;
+    setImagePreview(url);
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [imageFile]);
 
   const unauthorizedRef = useRef(onUnauthorized);
   unauthorizedRef.current = onUnauthorized;
@@ -98,9 +108,29 @@ export function TemplateManager({
     setError(null);
     setNotice(null);
     try {
+      let imageId: string | undefined;
+      if (imageFile) {
+        const upload = await fetch("/api/template-images/pending", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": imageFile.type,
+          },
+          body: imageFile,
+        });
+        if (upload.status === 401) unauthorizedRef.current();
+        const uploaded = (await upload.json().catch(() => null)) as {
+          imageId?: string;
+          error?: string;
+        } | null;
+        if (!upload.ok || !uploaded?.imageId) {
+          throw new Error(uploaded?.error || "Não foi possível enviar a imagem.");
+        }
+        imageId = uploaded.imageId;
+      }
       await apiRequest("/api/templates", {
         method: "POST",
-        body: { body: draft.trim(), label: label.trim() },
+        body: { body: draft.trim(), label: label.trim(), imageId },
         token,
         onUnauthorized: () => unauthorizedRef.current(),
       });
@@ -108,6 +138,7 @@ export function TemplateManager({
         "Texto enviado para aprovação. Toque em Atualizar para ver o estado."
       );
       setLabel("");
+      setImageFile(null);
       await load();
     } catch (err) {
       setError(
@@ -182,6 +213,12 @@ export function TemplateManager({
             </option>
           ))}
         </select>
+        {selected && selected.headerFormat === "IMAGE" && !selected.hasImage && (
+          <p className="mt-1.5 text-xs text-red-700 leading-relaxed">
+            Este modelo tem imagem, mas a imagem não está guardada neste servidor.
+            O envio vai falhar. Crie o modelo outra vez com a imagem.
+          </p>
+        )}
         {textDiffersFromSelected && (
           <p className="mt-1.5 text-xs text-amber-800 leading-relaxed">
             O texto da caixa é diferente do modelo escolhido. A campanha envia o
@@ -212,6 +249,61 @@ export function TemplateManager({
               Nome interno na Meta: {slugifyTemplateName(label)}
             </p>
           )}
+        </div>
+
+        <div>
+          <span className="block text-xs font-semibold text-zinc-900 mb-1.5">
+            Imagem do modelo (opcional)
+          </span>
+          {imageFile && imagePreview ? (
+            <div className="flex items-center gap-3">
+              <img
+                src={imagePreview}
+                alt="Pré-visualização da imagem do modelo"
+                className="h-16 w-16 rounded-lg border border-zinc-200 object-cover"
+              />
+              <div className="min-w-0 flex-1 truncate text-xs text-zinc-600">
+                {imageFile.name}
+              </div>
+              <button
+                type="button"
+                onClick={() => setImageFile(null)}
+                aria-label="Remover imagem"
+                className="p-1 text-zinc-500 hover:text-red-600 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <label className="min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer">
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span>Adicionar imagem</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  if (file.type !== "image/jpeg" && file.type !== "image/png") {
+                    setError("A imagem tem de ser JPEG ou PNG.");
+                    return;
+                  }
+                  if (file.size > 5 * 1024 * 1024) {
+                    setError("A imagem é demasiado grande (máximo 5 MB).");
+                    return;
+                  }
+                  setError(null);
+                  setImageFile(file);
+                }}
+              />
+            </label>
+          )}
+          <p className="mt-1 text-[11px] text-zinc-500">
+            JPEG ou PNG, até 5 MB. A mesma imagem segue em todas as mensagens deste
+            modelo e é analisada pela Meta juntamente com o texto.
+          </p>
         </div>
 
         {blockingExact && (
@@ -289,7 +381,10 @@ export function TemplateManager({
               className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
             >
               <div className="min-w-0">
-                <div className="font-medium text-zinc-900 truncate">{t.label}</div>
+                <div className="font-medium text-zinc-900 truncate">
+                  {t.label}
+                  {t.headerFormat === "IMAGE" ? " · com imagem" : ""}
+                </div>
                 <div className="text-zinc-500 truncate">
                   {t.body.slice(0, 48)}
                   {t.body.length > 48 ? "…" : ""}

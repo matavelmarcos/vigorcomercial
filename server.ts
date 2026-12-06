@@ -1,6 +1,14 @@
 import "dotenv/config";
 import { registerContactRoutes } from "./contactLists";
 import { registerBirthdayRoutes, startBirthdayJob } from "./birthdays";
+import {
+  registerTemplateImageRoutes,
+  readPendingImage,
+  removePendingImage,
+  saveTemplateImage,
+  hasTemplateImage,
+  getHeaderImageId,
+} from "./templateImages";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import path from "node:path";
@@ -32,6 +40,7 @@ import {
   listTemplates,
   createTemplate,
   sendTemplateMessage,
+  uploadTemplateSample,
 } from "./whatsapp.ts";
 import type { TemplateInfo } from "./whatsapp.ts";
 import { toE164 } from "./src/lib/phone.ts";
@@ -272,10 +281,23 @@ async function sendWhatsApp(
   templateName: string,
   language: string
 ): Promise<unknown> {
+  // Se o modelo tem uma imagem guardada neste servidor, ela segue no cabeçalho.
+  const headerImageId = await getHeaderImageId(__dirname, templateName);
+  if (!headerImageId) {
+    const known = (readDb().templates || []).find(
+      (t) => t.name === templateName && t.language === language
+    ) as unknown as { headerFormat?: string | null } | undefined;
+    if (known?.headerFormat === "IMAGE") {
+      throw new Error(
+        "Este modelo tem imagem, mas a imagem não está guardada neste servidor."
+      );
+    }
+  }
   return sendTemplateMessage(
     normalizePhone(to).replace("+", ""),
     templateName,
-    language
+    language,
+    headerImageId ? { headerImageId } : {}
   );
 }
 
@@ -291,11 +313,12 @@ async function refreshTemplateCache(): Promise<TemplateInfo[]> {
 // Junta o nome amigável a cada modelo (ou um nome gerado a partir do nome interno).
 function withLabels(
   templates: TemplateInfo[]
-): Array<TemplateInfo & { label: string }> {
+): Array<TemplateInfo & { label: string; hasImage: boolean }> {
   const labels = readDb().templateLabels || {};
   return templates.map((t) => ({
     ...t,
     label: labels[t.name] || prettifyTemplateName(t.name),
+    hasImage: hasTemplateImage(__dirname, t.name),
   }));
 }
 
@@ -782,7 +805,12 @@ app.get("/api/templates", async (_req: Request, res: Response) => {
 
 // Envia um texto novo para aprovação da Meta, com o nome escolhido pelo utilizador.
 app.post("/api/templates", async (req: Request, res: Response) => {
-  const { body, label } = (req.body || {}) as { body?: unknown; label?: unknown };
+  const { body, label, imageId } = (req.body || {}) as {
+    body?: unknown;
+    label?: unknown;
+    imageId?: unknown;
+  };
+  const wantsImage = typeof imageId === "string" && imageId !== "";
   const text = typeof body === "string" ? body.trim() : "";
   const cleanLabel = typeof label === "string" ? label.trim() : "";
   if (!cleanLabel) {
@@ -813,8 +841,12 @@ app.post("/api/templates", async (req: Request, res: Response) => {
     }
 
     // Já existe um modelo com exatamente este texto?
+    // Com imagem, só conta como repetido um modelo igual que também tenha imagem.
     const duplicate = findSimilarTemplates(text, existing).find(
-      (m) => m.exact && blocksNewTemplate(m.template.status)
+      (m) =>
+        m.exact &&
+        blocksNewTemplate(m.template.status) &&
+        ((m.template as TemplateInfo).headerFormat === "IMAGE") === wantsImage
     );
     if (duplicate) {
       const labels = readDb().templateLabels || {};
@@ -837,7 +869,26 @@ app.post("/api/templates", async (req: Request, res: Response) => {
       slugifyTemplateName(cleanLabel),
       existing.map((t) => t.name)
     );
-    const created = await createTemplate(text, name);
+    let created: Awaited<ReturnType<typeof createTemplate>>;
+    if (wantsImage) {
+      const image = readPendingImage(__dirname, String(imageId));
+      if (!image) {
+        res.status(400).json({
+          error: "A imagem expirou ou é inválida. Escolha a imagem outra vez.",
+        });
+        return;
+      }
+      const handle = await uploadTemplateSample(
+        image.buffer,
+        image.mime,
+        `modelo.${image.ext}`
+      );
+      created = await createTemplate(text, name, handle);
+      saveTemplateImage(__dirname, name, image);
+      removePendingImage(__dirname, String(imageId));
+    } else {
+      created = await createTemplate(text, name);
+    }
 
     const db = readDb();
     db.templateLabels = { ...(db.templateLabels || {}), [name]: cleanLabel };
@@ -1186,6 +1237,7 @@ app.get("/api/logs", (_req: Request, res: Response) => {
 async function startServer(): Promise<void> {
   const birthdayDeps = { dir: __dirname, tz: TZ, readDb, writeDb };
   registerBirthdayRoutes(app, birthdayDeps);
+  registerTemplateImageRoutes(app, { dir: __dirname });
   const distDir = path.join(__dirname, "dist");
   const isProd =
     (process.env.NODE_ENV === "production" ||

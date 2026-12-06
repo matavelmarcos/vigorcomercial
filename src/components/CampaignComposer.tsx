@@ -1,6 +1,7 @@
 import {
   useState,
   useMemo,
+  useEffect,
   type FormEvent,
   type ChangeEvent,
 } from "react";
@@ -45,6 +46,14 @@ interface CampaignComposerProps {
   status: StatusResponse | null;
   onUnauthorized: () => void;
   onCreated: () => void;
+}
+
+interface SavedListSummary {
+  id: string;
+  name: string;
+  total: number;
+  withPhone: number;
+  withEmail: number;
 }
 
 interface ImportReport {
@@ -92,6 +101,9 @@ export function CampaignComposer({
     useState<TemplateItem | null>(null);
 
   const [importing, setImporting] = useState(false);
+  const [savedLists, setSavedLists] = useState<SavedListSummary[]>([]);
+  const [loadingList, setLoadingList] = useState(false);
+  const [listNotice, setListNotice] = useState<string | null>(null);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
 
   const [testModalOpen, setTestModalOpen] = useState(false);
@@ -163,6 +175,50 @@ export function CampaignComposer({
   function appendRecipients(content: string) {
     if (!content.trim()) return;
     setRecipientsRaw((prev) => (prev.trim() ? `${prev.trim()}\n${content}` : content));
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<SavedListSummary[]>("/api/contact-lists", { token, onUnauthorized })
+      .then((data) => {
+        if (!cancelled) setSavedLists(data);
+      })
+      .catch(() => {
+        // Sem listas guardadas o envio manual continua a funcionar.
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  async function handleSelectList(id: string) {
+    if (!id) return;
+    setError(null);
+    setListNotice(null);
+    setLoadingList(true);
+    try {
+      const data = await apiRequest<{ name: string; addresses: string[] }>(
+        `/api/contact-lists/${encodeURIComponent(id)}?channel=${channel}`,
+        { token, onUnauthorized }
+      );
+      if (data.addresses.length === 0) {
+        setListNotice(
+          channel === "email"
+            ? `A lista "${data.name}" não tem endereços de e-mail.`
+            : `A lista "${data.name}" não tem números de telefone.`
+        );
+      } else {
+        appendRecipients(data.addresses.join("\n"));
+        setListNotice(
+          `${data.addresses.length} contacto(s) da lista "${data.name}" adicionado(s). Os repetidos são ignorados.`
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível carregar a lista.");
+    } finally {
+      setLoadingList(false);
+    }
   }
 
   async function handleFileImport(event: ChangeEvent<HTMLInputElement>) {
@@ -597,6 +653,26 @@ export function CampaignComposer({
               <span className="text-xs font-mono text-zinc-600 tabular-nums">
                 {parsedRecipients.length} contacto(s)
               </span>
+              <select
+                value=""
+                onChange={(e) => void handleSelectList(e.target.value)}
+                disabled={loadingList || savedLists.length === 0}
+                aria-label="Adicionar contactos de uma lista guardada"
+                className="min-h-[36px] max-w-[14rem] rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 disabled:opacity-60"
+              >
+                <option value="">
+                  {savedLists.length === 0
+                    ? "Sem listas guardadas"
+                    : loadingList
+                      ? "A carregar..."
+                      : "Listas guardadas..."}
+                </option>
+                {savedLists.map((list) => (
+                  <option key={list.id} value={list.id}>
+                    {list.name} ({channel === "email" ? list.withEmail : list.withPhone})
+                  </option>
+                ))}
+              </select>
               <label className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap">
                 <Upload className="h-3.5 w-3.5" />
                 <span>{importing ? "A ler..." : "Escolher Lista"}</span>
@@ -628,6 +704,8 @@ export function CampaignComposer({
               ? "Ficheiros .xlsx, .csv ou .txt com endereços de e-mail."
               : "Ficheiros .xlsx, .csv ou .txt. Use duas colunas, indicativo e número (por exemplo 258 e 873986667), ou uma coluna com o número completo (+258873986667). No Excel só é lida a primeira folha."}
           </p>
+
+          {listNotice && <p className="text-xs font-medium text-emerald-700">{listNotice}</p>}
 
           {parsedRecipients.length > 5000 && (
             <p className="text-xs font-medium text-red-700">

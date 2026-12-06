@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { registerContactRoutes } from "./contactLists";
+import { registerBirthdayRoutes, startBirthdayJob } from "./birthdays";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import path from "node:path";
@@ -1183,6 +1184,8 @@ app.get("/api/logs", (_req: Request, res: Response) => {
 });
 
 async function startServer(): Promise<void> {
+  const birthdayDeps = { dir: __dirname, tz: TZ, readDb, writeDb };
+  registerBirthdayRoutes(app, birthdayDeps);
   const distDir = path.join(__dirname, "dist");
   const isProd =
     (process.env.NODE_ENV === "production" ||
@@ -1205,6 +1208,8 @@ async function startServer(): Promise<void> {
   setInterval(() => {
     void processQueue();
   }, 30 * 1000);
+
+  startBirthdayJob(birthdayDeps);
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(

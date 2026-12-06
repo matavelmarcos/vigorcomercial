@@ -14,3 +14,6 @@ data.json
 data.json.tmp
 backups/
 contacts.json
+
+birthdays.json
+birthdays.json.tmp

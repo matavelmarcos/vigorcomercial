@@ -11,6 +11,7 @@ import {
   Phone,
   Clock,
   FileSpreadsheet,
+  Cake,
 } from "lucide-react";
 import { apiRequest } from "./lib/apiClient";
 import { BrandLogo } from "./components/BrandLogo";
@@ -20,6 +21,7 @@ import { CampaignComposer } from "./components/CampaignComposer";
 import { LogsView } from "./components/LogsView";
 import { OptOutsView } from "./components/OptOutsView";
 import { ListsView } from "./components/ListsView";
+import { BirthdaysView } from "./components/BirthdaysView";
 import { ConfigurationView } from "./components/ConfigurationView";
 import type { SessionResponse, StatusResponse } from "./types/api";
 
@@ -28,6 +30,7 @@ type WorkspaceTab =
   | "campaigns"
   | "optouts"
   | "lists"
+  | "birthdays"
   | "logs"
   | "config";
 
@@ -36,6 +39,7 @@ const TAB_TITLES: Record<WorkspaceTab, string> = {
   campaigns: "Campanhas",
   optouts: "Contactos",
   lists: "Listas de Contactos",
+  birthdays: "Aniversários",
   logs: "Relatórios",
   config: "Configurações",
 };
@@ -45,6 +49,7 @@ const TAB_SUBTITLES: Record<WorkspaceTab, string> = {
   campaigns: "Fila de disparos, progresso por canal e controlo de envios",
   optouts: "Gestão de cancelamentos (opt-out) por canal",
   lists: "Importe folhas do Excel e guarde listas para as campanhas",
+  birthdays: "Mensagens automáticas de parabéns aos clientes",
   logs: "Registos cronológicos de envios, falhas e exclusões",
   config: "Horário comercial, integrações e webhooks",
 };
@@ -203,6 +208,7 @@ export default function App() {
     { id: "campaigns", label: "Campanhas", icon: Users },
     { id: "optouts", label: "Contactos", icon: UserMinus },
     { id: "lists", label: "Listas", icon: FileSpreadsheet },
+    { id: "birthdays", label: "Aniversários", icon: Cake },
     { id: "logs", label: "Relatórios", icon: BarChart3 },
     { id: "config", label: "Configurações", icon: Settings },
   ];
@@ -400,6 +406,9 @@ export default function App() {
           )}
           {activeTab === "lists" && (
             <ListsView token={token} onUnauthorized={handleUnauthorized} />
+          )}
+          {activeTab === "birthdays" && (
+            <BirthdaysView token={token} onUnauthorized={handleUnauthorized} />
           )}
           {activeTab === "logs" && (
             <LogsView

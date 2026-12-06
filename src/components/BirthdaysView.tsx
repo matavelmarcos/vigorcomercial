@@ -28,6 +28,14 @@ interface UpcomingItem {
   hasEmail: boolean;
 }
 
+interface TemplateOption {
+  name: string;
+  language: string;
+  status: string;
+  label?: string;
+  headerFormat?: string | null;
+}
+
 const inputClass = "mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm";
 
 function messageOf(error: unknown, fallback: string): string {
@@ -42,6 +50,8 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [lists, setLists] = useState<ListOption[]>([]);
   const [upcoming, setUpcoming] = useState<UpcomingItem[]>([]);
+  const [templates, setTemplates] = useState<TemplateOption[]>([]);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,6 +69,12 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
       setSettings(s);
       setLists(l);
       setUpcoming(u);
+      try {
+        setTemplates(await apiRequest<TemplateOption[]>("/api/templates", opts));
+        setTemplatesError(null);
+      } catch (err) {
+        setTemplatesError(messageOf(err, "Não foi possível carregar os modelos."));
+      }
     } catch (err) {
       setError(messageOf(err, "Não foi possível carregar os aniversários."));
     } finally {
@@ -103,6 +119,16 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
   }
 
   if (loading) return <p className="text-sm text-zinc-600">A carregar...</p>;
+
+  const approvedTemplates = templates.filter((t) => t.status === "APPROVED");
+  const usableTemplates = approvedTemplates.filter((t) => t.headerFormat !== "IMAGE");
+  const imageTemplates = approvedTemplates.length - usableTemplates.length;
+  const selectedTemplate = settings
+    ? `${settings.whatsapp.templateName}|${settings.whatsapp.templateLang}`
+    : "";
+  const selectedKnown = usableTemplates.some(
+    (t) => `${t.name}|${t.language}` === selectedTemplate
+  );
 
   return (
     <div className="space-y-6">
@@ -192,33 +218,53 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
                   O WhatsApp exige um modelo aprovado pela Meta. O modelo é enviado tal como está,
                   sem o nome do cliente.
                 </p>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="bd-tpl" className="block text-sm font-medium text-zinc-800">
-                      Nome do modelo
-                    </label>
-                    <input
-                      id="bd-tpl"
-                      type="text"
-                      maxLength={100}
-                      value={settings.whatsapp.templateName}
-                      onChange={(e) => patchWhatsapp({ templateName: e.target.value })}
-                      className={inputClass}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="bd-lang" className="block text-sm font-medium text-zinc-800">
-                      Idioma (ex.: pt_PT)
-                    </label>
-                    <input
-                      id="bd-lang"
-                      type="text"
-                      maxLength={10}
-                      value={settings.whatsapp.templateLang}
-                      onChange={(e) => patchWhatsapp({ templateLang: e.target.value })}
-                      className={inputClass}
-                    />
-                  </div>
+                <div>
+                  <label htmlFor="bd-tpl" className="block text-sm font-medium text-zinc-800">
+                    Modelo aprovado
+                  </label>
+                  <select
+                    id="bd-tpl"
+                    value={selectedKnown ? selectedTemplate : ""}
+                    onChange={(e) => {
+                      const found = usableTemplates.find(
+                        (t) => `${t.name}|${t.language}` === e.target.value
+                      );
+                      patchWhatsapp({
+                        templateName: found ? found.name : "",
+                        templateLang: found ? found.language : "",
+                      });
+                    }}
+                    className={inputClass}
+                  >
+                    <option value="">
+                      {usableTemplates.length === 0
+                        ? "Nenhum modelo aprovado disponível"
+                        : "Escolha um modelo aprovado"}
+                    </option>
+                    {usableTemplates.map((t) => (
+                      <option key={`${t.name}|${t.language}`} value={`${t.name}|${t.language}`}>
+                        {t.label || t.name} ({t.language})
+                      </option>
+                    ))}
+                  </select>
+                  {templatesError && (
+                    <p className="mt-1 text-xs text-red-700">{templatesError}</p>
+                  )}
+                  {settings.whatsapp.templateName && !selectedKnown && !templatesError && (
+                    <p className="mt-1 text-xs text-amber-800">
+                      O modelo guardado ({settings.whatsapp.templateName}) já não está disponível.
+                      Escolha outro.
+                    </p>
+                  )}
+                  {imageTemplates > 0 && (
+                    <p className="mt-1 text-xs text-zinc-600">
+                      {imageTemplates} modelo(s) com imagem não aparecem aqui: os parabéns ainda
+                      não enviam imagens.
+                    </p>
+                  )}
+                  <p className="mt-1 text-xs text-zinc-600">
+                    Para criar um modelo novo, use o separador Envio em Massa.
+                  </p>
                 </div>
               </>
             )}

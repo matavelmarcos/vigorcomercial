@@ -82,6 +82,10 @@ function parseRecipientText(raw: string, channel: Channel): string[] {
   return unique;
 }
 
+// Botão "Testar Mensagem" da página Envio em Massa.
+// false = escondido, true = visível.
+const SHOW_TEST_BUTTON = false;
+
 const DEFAULT_SAMPLE_MESSAGE =
   "Olá, prezado cliente!\nA Vigor Comercial Lda agradece a sua preferência!\nEstamos sempre ao seu dispor para oferecer as melhores soluções.\n\n+351 913 678 209\n\nJuntos, construímos um futuro melhor!\nVigor Comercial Lda";
 
@@ -866,15 +870,21 @@ export function CampaignComposer({
           </span>
         </label>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <button
-            type="button"
-            onClick={() => setTestModalOpen(true)}
-            className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-5 py-2.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50 transition-colors duration-150 whitespace-nowrap cursor-pointer"
-          >
-            <Send className="h-4 w-4 shrink-0" />
-            <span>Testar Mensagem</span>
-          </button>
+        <div
+          className={`grid grid-cols-1 gap-3 pt-1 ${
+            SHOW_TEST_BUTTON ? "sm:grid-cols-2" : ""
+          }`}
+        >
+          {SHOW_TEST_BUTTON && (
+            <button
+              type="button"
+              onClick={() => setTestModalOpen(true)}
+              className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-5 py-2.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50 transition-colors duration-150 whitespace-nowrap cursor-pointer"
+            >
+              <Send className="h-4 w-4 shrink-0" />
+              <span>Testar Mensagem</span>
+            </button>
+          )}
 
           <button
             type="submit"

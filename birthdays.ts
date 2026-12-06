@@ -8,7 +8,7 @@ import path from "node:path";
 import type { Express, Request, Response } from "express";
 import { isOptedOut } from "./src/lib/messagingRules.ts";
 import type { CampaignRecord, DatabaseSchema } from "./src/lib/messagingRules.ts";
-import type { Contact, ContactList } from "./contactLists";
+import type { Contact, ContactList, ToE164 } from "./contactLists";
 
 export interface BirthdaySettings {
   enabled: boolean;
@@ -28,6 +28,7 @@ export interface BirthdayDeps {
   tz: string;
   readDb: () => DatabaseSchema;
   writeDb: (db: DatabaseSchema) => void;
+  toE164: ToE164;
 }
 
 type ParseResult =
@@ -365,6 +366,83 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
       res.json(items.slice(0, 500));
     } catch {
       res.status(500).json({ error: "Não foi possível ler os aniversários." });
+    }
+  });
+
+  app.post("/api/birthdays/test", (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const address = text(body.address, 200);
+    if (!address) {
+      res.status(400).json({ error: "Indique o contacto para o teste." });
+      return;
+    }
+    try {
+      const db = deps.readDb();
+      const stamp = Date.now();
+      const nowIso = new Date().toISOString();
+      let campaign: CampaignRecord;
+      if (body.channel === "whatsapp") {
+        const phone = deps.toE164(address);
+        if (!phone.ok) {
+          res.status(400).json({ error: `Número inválido: ${phone.reason}` });
+          return;
+        }
+        const templateName = text(body.templateName, 100);
+        const templateLang = text(body.templateLang, 10);
+        if (!templateName || !templateLang) {
+          res.status(400).json({ error: "Escolha primeiro um modelo aprovado." });
+          return;
+        }
+        campaign = {
+          id: `VIG-${stamp}-t`,
+          channel: "whatsapp",
+          message: `Teste de aniversário (modelo ${templateName})`,
+          subject: "Teste de aniversário",
+          recipients: [{ address: phone.phone, sent: false, failed: false }],
+          scheduledAt: nowIso,
+          status: "pending",
+          createdAt: nowIso,
+          templateName,
+          templateLang,
+        };
+      } else if (body.channel === "email") {
+        const email = address.toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          res.status(400).json({ error: "E-mail inválido." });
+          return;
+        }
+        const subject = text(body.subject, 150);
+        const message = text(body.message, 2000);
+        if (!subject || !message) {
+          res.status(400).json({ error: "Indique o assunto e a mensagem do e-mail." });
+          return;
+        }
+        campaign = {
+          id: `VIG-${stamp}-t`,
+          channel: "email",
+          message: message.replace(/\{nome\}/g, () => "Cliente"),
+          subject: `[Teste] ${subject}`,
+          recipients: [{ address: email, sent: false, failed: false }],
+          scheduledAt: nowIso,
+          status: "pending",
+          createdAt: nowIso,
+        };
+      } else {
+        res.status(400).json({ error: "Canal inválido." });
+        return;
+      }
+      db.campaigns.push(campaign);
+      deps.writeDb(db);
+      res.status(201).json({
+        id: campaign.id,
+        message:
+          "Teste colocado em fila. Só é enviado dentro do horário de atendimento; o resultado aparece em Relatórios.",
+      });
+    } catch {
+      res.status(500).json({ error: "Não foi possível criar o teste." });
     }
   });
 }

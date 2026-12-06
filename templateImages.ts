@@ -167,4 +167,30 @@ export function registerTemplateImageRoutes(app: Express, deps: { dir: string })
       }
     }
   );
+
+  app.get("/api/template-images/:name", (req: Request, res: Response) => {
+    const name = String(req.params.name);
+    if (!NAME_PATTERN.test(name)) {
+      res.status(404).json({ error: "Imagem não encontrada." });
+      return;
+    }
+    try {
+      const entry = readIndex(deps.dir)[name];
+      if (!entry) {
+        res.status(404).json({ error: "Imagem não encontrada." });
+        return;
+      }
+      const buffer = fs.readFileSync(
+        path.join(imagesDir(deps.dir), path.basename(entry.file))
+      );
+      res.set({
+        "Content-Type": entry.mime === "image/png" ? "image/png" : "image/jpeg",
+        "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.send(buffer);
+    } catch {
+      res.status(404).json({ error: "Imagem não encontrada." });
+    }
+  });
 }

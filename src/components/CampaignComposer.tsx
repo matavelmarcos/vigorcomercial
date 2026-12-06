@@ -39,6 +39,7 @@ import {
 import type { CreateCampaignResponse, StatusResponse } from "../types/api";
 import type { TemplateItem } from "../types/templates";
 import { BrandLogo } from "./BrandLogo";
+import { textsAreEqual } from "../lib/templateSimilarity";
 import { TemplateManager } from "./TemplateManager";
 
 interface CampaignComposerProps {
@@ -99,6 +100,8 @@ export function CampaignComposer({
   const [consentConfirmed, setConsentConfirmed] = useState(true);
   const [selectedTemplate, setSelectedTemplate] =
     useState<TemplateItem | null>(null);
+  const [draftImageUrl, setDraftImageUrl] = useState<string | null>(null);
+  const [approvedImageUrl, setApprovedImageUrl] = useState<string | null>(null);
 
   const [importing, setImporting] = useState(false);
   const [savedLists, setSavedLists] = useState<SavedListSummary[]>([]);
@@ -118,6 +121,31 @@ export function CampaignComposer({
 
   const timeZone = status?.timeZone || "Africa/Maputo";
 
+  const approvedImageName =
+    selectedTemplate && selectedTemplate.hasImage ? selectedTemplate.name : null;
+  useEffect(() => {
+    setApprovedImageUrl(null);
+    if (!approvedImageName) return;
+    let cancelled = false;
+    let url: string | null = null;
+    fetch(`/api/template-images/${encodeURIComponent(approvedImageName)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (cancelled || !blob) return;
+        url = URL.createObjectURL(blob);
+        setApprovedImageUrl(url);
+      })
+      .catch(() => {
+        // Sem imagem na pré-visualização; o envio não é afetado.
+      });
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [approvedImageName, token]);
+
   const parsedRecipients = useMemo(
     () => parseRecipientText(recipientsRaw, channel),
     [recipientsRaw, channel]
@@ -125,10 +153,29 @@ export function CampaignComposer({
 
   // Texto que aparece na pré-visualização e que será realmente enviado.
   // No WhatsApp é o texto do modelo aprovado; nos outros canais é a mensagem.
+  // Rascunho: o texto da caixa (e a imagem escolhida) ainda não foi aprovado.
+  const showingDraft =
+    channel === "whatsapp" &&
+    (draftImageUrl !== null ||
+      !selectedTemplate ||
+      !textsAreEqual(message, selectedTemplate.body));
   const previewText =
     channel === "whatsapp"
-      ? selectedTemplate?.body || ""
+      ? showingDraft
+        ? message.trim()
+        : selectedTemplate?.body || ""
       : message.trim();
+  const previewImageUrl =
+    channel === "whatsapp"
+      ? showingDraft
+        ? draftImageUrl
+        : approvedImageUrl
+      : null;
+  const previewMissingImage =
+    channel === "whatsapp" &&
+    !showingDraft &&
+    selectedTemplate?.headerFormat === "IMAGE" &&
+    !selectedTemplate.hasImage;
 
   const scheduleEstimate = useMemo(() => {
     const requested =
@@ -632,6 +679,7 @@ export function CampaignComposer({
             onUnauthorized={onUnauthorized}
             draft={message}
             selected={selectedTemplate}
+            onDraftImageChange={setDraftImageUrl}
             onSelect={(template) => {
               setSelectedTemplate(template);
               if (template) setMessage(template.body);
@@ -873,10 +921,27 @@ export function CampaignComposer({
                 </div>
 
                 <div className="bg-[#EFEAE2] min-h-[420px] p-4 flex flex-col justify-start">
+                  {showingDraft && (
+                    <p className="ml-auto max-w-[92%] mb-1.5 text-right text-[10px] text-amber-800">
+                      Rascunho: ainda não enviado para aprovação
+                    </p>
+                  )}
                   <div className="ml-auto max-w-[92%] rounded-xl rounded-tr-none bg-[#DCF8C6] px-3.5 py-3 text-xs text-zinc-900 shadow-xs space-y-2">
+                    {previewImageUrl && (
+                      <img
+                        src={previewImageUrl}
+                        alt="Imagem do modelo"
+                        className="w-full max-h-48 rounded-lg object-cover"
+                      />
+                    )}
+                    {previewMissingImage && (
+                      <div className="rounded-lg bg-zinc-200 px-3 py-6 text-center text-[11px] text-zinc-600">
+                        Imagem não guardada neste servidor
+                      </div>
+                    )}
                     <p className="whitespace-pre-wrap leading-relaxed">
                       {previewText ||
-                        "Escolha um modelo aprovado para ver como o cliente vai receber a mensagem no WhatsApp."}
+                        "Escreva o texto do modelo para ver como o cliente vai receber a mensagem no WhatsApp."}
                     </p>
                     <div className="flex items-center justify-end gap-1 text-[10px] text-zinc-500 font-mono tabular-nums">
                       <span>{nowTime}</span>

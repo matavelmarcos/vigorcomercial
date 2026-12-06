@@ -15,6 +15,7 @@ interface TemplateManagerProps {
   draft: string;
   selected: TemplateItem | null;
   onSelect: (template: TemplateItem | null) => void;
+  onDraftImageChange?: (url: string | null) => void;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -41,6 +42,7 @@ export function TemplateManager({
   draft,
   selected,
   onSelect,
+  onDraftImageChange,
 }: TemplateManagerProps) {
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -54,10 +56,11 @@ export function TemplateManager({
   useEffect(() => {
     const url = imageFile ? URL.createObjectURL(imageFile) : null;
     setImagePreview(url);
+    onDraftImageChange?.(url);
     return () => {
       if (url) URL.revokeObjectURL(url);
     };
-  }, [imageFile]);
+  }, [imageFile, onDraftImageChange]);
 
   const unauthorizedRef = useRef(onUnauthorized);
   unauthorizedRef.current = onUnauthorized;

@@ -57,6 +57,10 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [testPhone, setTestPhone] = useState("");
+  const [testEmail, setTestEmail] = useState("");
+  const [testing, setTesting] = useState<"whatsapp" | "email" | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -95,6 +99,39 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
   }
   function patchEmail(changes: Partial<Settings["email"]>) {
     setSettings((prev) => (prev ? { ...prev, email: { ...prev.email, ...changes } } : prev));
+  }
+
+  async function sendTest(channel: "whatsapp" | "email") {
+    if (!settings) return;
+    setTesting(channel);
+    setTestResult(null);
+    try {
+      const body =
+        channel === "whatsapp"
+          ? {
+              channel,
+              address: testPhone,
+              templateName: settings.whatsapp.templateName,
+              templateLang: settings.whatsapp.templateLang,
+            }
+          : {
+              channel,
+              address: testEmail,
+              subject: settings.email.subject,
+              message: settings.email.message,
+            };
+      const res = await apiRequest<{ message: string }>("/api/birthdays/test", {
+        method: "POST",
+        token,
+        onUnauthorized: handleUnauthorized,
+        body,
+      });
+      setTestResult({ ok: true, text: res.message });
+    } catch (err) {
+      setTestResult({ ok: false, text: messageOf(err, "Não foi possível enviar o teste.") });
+    } finally {
+      setTesting(null);
+    }
   }
 
   async function save() {
@@ -313,6 +350,74 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
               </>
             )}
           </div>
+
+          {(settings.whatsapp.enabled || settings.email.enabled) && (
+            <div className="rounded-lg border border-zinc-200 p-4 space-y-3">
+              <div>
+                <h4 className="text-sm font-medium text-zinc-900">Enviar mensagem de teste</h4>
+                <p className="mt-1 text-xs text-zinc-600">
+                  Envia o parabéns só para o contacto indicado, com o modelo ou o texto escolhidos
+                  acima (não é preciso guardar antes). Só é enviado dentro do horário de
+                  atendimento.
+                </p>
+              </div>
+              {settings.whatsapp.enabled && (
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-[12rem] flex-1">
+                    <label htmlFor="bd-test-phone" className="block text-xs font-medium text-zinc-800">
+                      Número de WhatsApp (ex.: +258841234567)
+                    </label>
+                    <input
+                      id="bd-test-phone"
+                      type="text"
+                      value={testPhone}
+                      onChange={(e) => setTestPhone(e.target.value)}
+                      className={inputClass}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void sendTest("whatsapp")}
+                    disabled={
+                      testing !== null || !testPhone.trim() || !settings.whatsapp.templateName
+                    }
+                    className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                  >
+                    {testing === "whatsapp" ? "A enviar..." : "Testar WhatsApp"}
+                  </button>
+                </div>
+              )}
+              {settings.email.enabled && (
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-[12rem] flex-1">
+                    <label htmlFor="bd-test-email" className="block text-xs font-medium text-zinc-800">
+                      E-mail para o teste
+                    </label>
+                    <input
+                      id="bd-test-email"
+                      type="text"
+                      value={testEmail}
+                      onChange={(e) => setTestEmail(e.target.value)}
+                      className={inputClass}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void sendTest("email")}
+                    disabled={testing !== null || !testEmail.trim()}
+                    className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                  >
+                    {testing === "email" ? "A enviar..." : "Testar e-mail"}
+                  </button>
+                </div>
+              )}
+              {testResult && (
+                <p className={`text-xs ${testResult.ok ? "text-emerald-800" : "text-red-700"}`}>
+                  {testResult.text}
+                </p>
+              )}
+            </div>
+          )}
 
           <button
             type="button"

@@ -1235,7 +1235,7 @@ app.get("/api/logs", (_req: Request, res: Response) => {
 });
 
 async function startServer(): Promise<void> {
-  const birthdayDeps = { dir: __dirname, tz: TZ, readDb, writeDb };
+  const birthdayDeps = { dir: __dirname, tz: TZ, readDb, writeDb, toE164 };
   registerBirthdayRoutes(app, birthdayDeps);
   registerTemplateImageRoutes(app, { dir: __dirname });
   const distDir = path.join(__dirname, "dist");

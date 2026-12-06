@@ -1,4 +1,4 @@
-import "dotenv/config";
+nafnfdns1import "dotenv/config";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import path from "node:path";
@@ -26,6 +26,8 @@ import type {
   DatabaseSchema,
   LogStatus,
 } from "./src/lib/messagingRules.ts";
+
+import { registerContactRoutes } from "./contactLists.ts";
 import {
   listTemplates,
   createTemplate,
@@ -718,6 +720,8 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction): void
 }
 
 app.use("/api", requireAdminAuth);
+
+registerContactRoutes(app, { toE164, dir: __dirname });
 
 app.get("/api/status", (req: Request, res: Response) => {
   const db = readDb();

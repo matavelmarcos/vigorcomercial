@@ -253,3 +253,42 @@ export function buildEmailHtml(options: {
   const url = escapeHtml(options.unsubscribeUrl);
   return `<!DOCTYPE html><html><body style="margin:0;padding:16px;background:#ffffff;"><div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;">${parts.join("")}<p style="margin:24px 0 0;font-size:12px;color:#666666;">Para deixar de receber estes e-mails, <a href="${url}">confirme o cancelamento aqui</a>.</p></div></body></html>`;
 }
+
+// ---------- Imagem dos e-mails de aniversário ----------
+
+function birthdayFile(dir: string, ext: string): string {
+  return path.join(emailDir(dir), `birthday.${ext}`);
+}
+
+export function removeBirthdayImage(dir: string): void {
+  for (const ext of ["jpg", "png"]) {
+    try {
+      fs.unlinkSync(birthdayFile(dir, ext));
+    } catch {
+      // Não existe.
+    }
+  }
+}
+
+export function saveBirthdayImage(dir: string, image: ImageData): void {
+  fs.mkdirSync(emailDir(dir), { recursive: true, mode: 0o700 });
+  removeBirthdayImage(dir);
+  fs.writeFileSync(birthdayFile(dir, image.ext), image.buffer, { mode: 0o600 });
+}
+
+export function readBirthdayImage(dir: string): ImageData | null {
+  for (const ext of ["jpg", "png"]) {
+    try {
+      const buffer = fs.readFileSync(birthdayFile(dir, ext));
+      const kind = detectImage(buffer);
+      if (kind) return { buffer, ...kind };
+    } catch {
+      // Tenta a extensão seguinte.
+    }
+  }
+  return null;
+}
+
+export function hasBirthdayImage(dir: string): boolean {
+  return readBirthdayImage(dir) !== null;
+}

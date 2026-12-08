@@ -9,13 +9,27 @@ import type { Express, Request, Response } from "express";
 import { isOptedOut } from "./src/lib/messagingRules.ts";
 import type { CampaignRecord, DatabaseSchema } from "./src/lib/messagingRules.ts";
 import type { Contact, ContactList, ToE164 } from "./contactLists";
+import express from "express";
+import {
+  detectImage,
+  hasBirthdayImage,
+  readBirthdayImage,
+  removeBirthdayImage,
+  saveBirthdayImage,
+} from "./templateImages";
 
 export interface BirthdaySettings {
   enabled: boolean;
   listId: string; // "" = todas as listas
   sendHour: number; // hora local (0-23) a partir da qual se envia
   whatsapp: { enabled: boolean; templateName: string; templateLang: string };
-  email: { enabled: boolean; subject: string; message: string };
+  email: {
+    enabled: boolean;
+    subject: string;
+    message: string;
+    layout: EmailLayout;
+    textAfter: string;
+  };
 }
 
 interface BirthdayState {
@@ -35,6 +49,12 @@ type ParseResult =
   | { ok: true; settings: BirthdaySettings }
   | { ok: false; error: string };
 
+type EmailLayout = "image-first" | "text-first" | "text-image-text";
+
+function layoutOf(value: unknown): EmailLayout {
+  return value === "text-first" || value === "text-image-text" ? value : "image-first";
+}
+
 function defaults(): BirthdaySettings {
   return {
     enabled: false,
@@ -44,6 +64,8 @@ function defaults(): BirthdaySettings {
     email: {
       enabled: false,
       subject: "Feliz aniversário!",
+      layout: "image-first",
+      textAfter: "",
       message:
         "Caro(a) {nome},\n\nA equipa da Vigor Comercial Lda deseja-lhe um feliz aniversário, com muita saúde e felicidades.\n\nCom os melhores cumprimentos,\nVigor Comercial Lda",
     },
@@ -89,6 +111,8 @@ function readState(file: string): BirthdayState {
         enabled: src.email?.enabled === true,
         subject: text(src.email?.subject, 150) || base.email.subject,
         message: text(src.email?.message, 2000) || base.email.message,
+        layout: layoutOf(src.email?.layout),
+        textAfter: text(src.email?.textAfter, 1024),
       },
     },
     sent: Array.isArray(parsed?.sent)
@@ -141,6 +165,8 @@ function parseSettings(raw: unknown, lists: ContactList[]): ParseResult {
     enabled: src.email?.enabled === true,
     subject: text(src.email?.subject, 150),
     message: text(src.email?.message, 2000),
+    layout: layoutOf(src.email?.layout),
+    textAfter: text(src.email?.textAfter, 1024),
   };
   if (whatsapp.enabled && (!whatsapp.templateName || !whatsapp.templateLang)) {
     return { ok: false, error: "Indique o nome e o idioma do modelo de WhatsApp." };
@@ -269,13 +295,14 @@ export function runBirthdayJob(deps: BirthdayDeps): number {
 
   if (s.email.enabled && s.email.message) {
     let seq = 0;
+    const withImage = hasBirthdayImage(deps.dir);
     for (const c of todays) {
       if (!c.email) continue;
       const key = `${prefix}email:${c.email}`;
       if (sent.has(key) || isOptedOut(db, "email", c.email)) continue;
       sent.add(key);
       const name = firstName(c.name || "");
-      campaigns.push({
+      const emailCampaign: CampaignRecord = {
         id: `VIG-${stamp}-e${seq++}`,
         channel: "email",
         message: s.email.message.replace(/\{nome\}/g, () => name),
@@ -284,7 +311,18 @@ export function runBirthdayJob(deps: BirthdayDeps): number {
         scheduledAt: nowIso,
         status: "pending",
         createdAt: nowIso,
-      });
+      };
+      if (withImage) {
+        Object.assign(emailCampaign, {
+          emailImageKey: "birthday",
+          emailLayout: s.email.layout,
+          emailTextAfter:
+            s.email.layout === "text-image-text"
+              ? s.email.textAfter.replace(/\{nome\}/g, () => name)
+              : "",
+        });
+      }
+      campaigns.push(emailCampaign);
     }
   }
 
@@ -315,7 +353,7 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
 
   app.get("/api/birthdays/settings", (_req: Request, res: Response) => {
     try {
-      res.json(readState(file).settings);
+      res.json({ ...readState(file).settings, emailHasImage: hasBirthdayImage(deps.dir) });
     } catch {
       res.status(500).json({ error: "Não foi possível ler as definições." });
     }
@@ -330,7 +368,7 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
       }
       const state = readState(file);
       writeState(file, { settings: parsed.settings, sent: state.sent });
-      res.json(parsed.settings);
+      res.json({ ...parsed.settings, emailHasImage: hasBirthdayImage(deps.dir) });
     } catch {
       res.status(500).json({ error: "Não foi possível guardar as definições." });
     }
@@ -366,6 +404,52 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
       res.json(items.slice(0, 500));
     } catch {
       res.status(500).json({ error: "Não foi possível ler os aniversários." });
+    }
+  });
+
+  app.post(
+    "/api/birthdays/email-image",
+    express.raw({ type: ["image/jpeg", "image/png"], limit: 2 * 1024 * 1024 }),
+    (req: Request, res: Response) => {
+      const body: unknown = req.body;
+      if (!Buffer.isBuffer(body) || body.length === 0) {
+        res.status(400).json({ error: "Envie uma imagem JPEG ou PNG (máximo 2 MB)." });
+        return;
+      }
+      const kind = detectImage(body);
+      if (!kind) {
+        res.status(400).json({ error: "A imagem tem de ser JPEG ou PNG." });
+        return;
+      }
+      try {
+        saveBirthdayImage(deps.dir, { buffer: body, ...kind });
+        res.status(201).json({ ok: true });
+      } catch {
+        res.status(500).json({ error: "Não foi possível guardar a imagem." });
+      }
+    }
+  );
+
+  app.get("/api/birthdays/email-image", (_req: Request, res: Response) => {
+    const image = readBirthdayImage(deps.dir);
+    if (!image) {
+      res.status(404).json({ error: "Sem imagem." });
+      return;
+    }
+    res.set({
+      "Content-Type": image.mime,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.send(image.buffer);
+  });
+
+  app.delete("/api/birthdays/email-image", (_req: Request, res: Response) => {
+    try {
+      removeBirthdayImage(deps.dir);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "Não foi possível remover a imagem." });
     }
   });
 
@@ -430,6 +514,17 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
           status: "pending",
           createdAt: nowIso,
         };
+        if (hasBirthdayImage(deps.dir)) {
+          const layout = layoutOf(body.layout);
+          Object.assign(campaign, {
+            emailImageKey: "birthday",
+            emailLayout: layout,
+            emailTextAfter:
+              layout === "text-image-text"
+                ? text(body.textAfter, 1024).replace(/\{nome\}/g, () => "Cliente")
+                : "",
+          });
+        }
       } else {
         res.status(400).json({ error: "Canal inválido." });
         return;

@@ -10,6 +10,7 @@ import {
   getHeaderImageId,
   saveCampaignImage,
   readCampaignImage,
+  readBirthdayImage,
   buildEmailHtml,
 } from "./templateImages";
 import express from "express";
@@ -359,7 +360,14 @@ async function sendEmail(
   const richExtra = campaign as
     | (CampaignRecord & { emailLayout?: unknown; emailTextAfter?: unknown })
     | undefined;
-  const image = campaign ? readCampaignImage(__dirname, campaign.id) : null;
+  const imageKey = (
+    campaign as (CampaignRecord & { emailImageKey?: unknown }) | undefined
+  )?.emailImageKey;
+  const image = campaign
+    ? imageKey === "birthday"
+      ? readBirthdayImage(__dirname)
+      : readCampaignImage(__dirname, campaign.id)
+    : null;
   const textAfter =
     image && typeof richExtra?.emailTextAfter === "string" ? richExtra.emailTextAfter : "";
   const plainBody = textAfter ? `${body}\n\n${textAfter}` : body;

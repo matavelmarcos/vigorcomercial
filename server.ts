@@ -8,6 +8,9 @@ import {
   saveTemplateImage,
   hasTemplateImage,
   getHeaderImageId,
+  saveCampaignImage,
+  readCampaignImage,
+  buildEmailHtml,
 } from "./templateImages";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
@@ -338,7 +341,8 @@ async function sendEmail(
   to: string,
   body: string,
   subject: string = "Mensagem da Vigor Comercial Lda",
-  db: DatabaseSchema
+  db: DatabaseSchema,
+  campaign?: CampaignRecord
 ): Promise<unknown> {
   const { SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, EMAIL_FROM } =
     process.env;
@@ -352,11 +356,39 @@ async function sendEmail(
     auth: { user: SMTP_USER, pass: SMTP_PASS },
   });
   const unsubscribeUrl = createEmailOptOutUrl(db, to);
+  const richExtra = campaign as
+    | (CampaignRecord & { emailLayout?: unknown; emailTextAfter?: unknown })
+    | undefined;
+  const image = campaign ? readCampaignImage(__dirname, campaign.id) : null;
+  const textAfter =
+    image && typeof richExtra?.emailTextAfter === "string" ? richExtra.emailTextAfter : "";
+  const plainBody = textAfter ? `${body}\n\n${textAfter}` : body;
+  const rich = image
+    ? {
+        html: buildEmailHtml({
+          layout: richExtra?.emailLayout,
+          text: body,
+          textAfter,
+          unsubscribeUrl,
+          cid: "vigor-image",
+        }),
+        attachments: [
+          {
+            filename: `imagem.${image.ext}`,
+            content: image.buffer,
+            contentType: image.mime,
+            cid: "vigor-image",
+            contentDisposition: "inline" as const,
+          },
+        ],
+      }
+    : {};
   return transporter.sendMail({
     from: EMAIL_FROM || SMTP_USER,
     to,
     subject,
-    text: `${body}\n\nPara deixar de receber estes e-mails, confirme o cancelamento aqui:\n${unsubscribeUrl}`,
+    ...rich,
+    text: `${plainBody}\n\nPara deixar de receber estes e-mails, confirme o cancelamento aqui:\n${unsubscribeUrl}`,
     headers: {
       "List-Unsubscribe": `<${unsubscribeUrl}>`,
       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
@@ -383,7 +415,7 @@ async function deliver(
     return sendSms(recipientAddress, campaign.message);
   }
   if (campaign.channel === "email") {
-    return sendEmail(recipientAddress, campaign.message, campaign.subject, db);
+    return sendEmail(recipientAddress, campaign.message, campaign.subject, db, campaign);
   }
   throw new Error("Canal inválido.");
 }
@@ -1162,6 +1194,38 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
         ? templateLang.trim()
         : undefined,
   };
+  if (channel === "email") {
+    const extras = (req.body || {}) as {
+      emailImageId?: unknown;
+      emailLayout?: unknown;
+      emailTextAfter?: unknown;
+    };
+    const imageId = typeof extras.emailImageId === "string" ? extras.emailImageId : "";
+    if (imageId) {
+      const image = readPendingImage(__dirname, imageId);
+      if (!image) {
+        res.status(400).json({
+          error: "A imagem expirou ou é inválida. Escolha a imagem outra vez.",
+        });
+        return;
+      }
+      if (image.buffer.length > 2 * 1024 * 1024) {
+        res.status(400).json({ error: "A imagem do e-mail pode ter no máximo 2 MB." });
+        return;
+      }
+      const layout =
+        extras.emailLayout === "text-first" || extras.emailLayout === "text-image-text"
+          ? extras.emailLayout
+          : "image-first";
+      const textAfter =
+        layout === "text-image-text" && typeof extras.emailTextAfter === "string"
+          ? extras.emailTextAfter.trim().slice(0, 1024)
+          : "";
+      saveCampaignImage(__dirname, campaign.id, image);
+      removePendingImage(__dirname, imageId);
+      Object.assign(campaign, { emailLayout: layout, emailTextAfter: textAfter });
+    }
+  }
   db.campaigns.push(campaign);
   writeDb(db);
   res.status(201).json({

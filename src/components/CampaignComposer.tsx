@@ -20,6 +20,7 @@ import {
   Wifi,
   Battery,
   X,
+  ImagePlus,
 } from "lucide-react";
 import { readSheet } from "read-excel-file/browser";
 import { apiRequest } from "../lib/apiClient";
@@ -41,6 +42,29 @@ import type { TemplateItem } from "../types/templates";
 import { BrandLogo } from "./BrandLogo";
 import { textsAreEqual } from "../lib/templateSimilarity";
 import { TemplateManager } from "./TemplateManager";
+
+type EmailLayout = "image-first" | "text-first" | "text-image-text";
+
+async function uploadPendingImage(
+  file: File,
+  token: string,
+  onUnauthorized: () => void
+): Promise<string> {
+  const response = await fetch("/api/template-images/pending", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type },
+    body: file,
+  });
+  if (response.status === 401) onUnauthorized();
+  const data = (await response.json().catch(() => null)) as {
+    imageId?: string;
+    error?: string;
+  } | null;
+  if (!response.ok || !data?.imageId) {
+    throw new Error(data?.error || "Não foi possível enviar a imagem.");
+  }
+  return data.imageId;
+}
 
 interface CampaignComposerProps {
   token: string;
@@ -106,6 +130,18 @@ export function CampaignComposer({
     useState<TemplateItem | null>(null);
   const [draftImageUrl, setDraftImageUrl] = useState<string | null>(null);
   const [approvedImageUrl, setApprovedImageUrl] = useState<string | null>(null);
+  const [emailImage, setEmailImage] = useState<File | null>(null);
+  const [emailImageUrl, setEmailImageUrl] = useState<string | null>(null);
+  const [emailLayout, setEmailLayout] = useState<EmailLayout>("image-first");
+  const [emailTextAfter, setEmailTextAfter] = useState("");
+
+  useEffect(() => {
+    const url = emailImage ? URL.createObjectURL(emailImage) : null;
+    setEmailImageUrl(url);
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [emailImage]);
 
   const [importing, setImporting] = useState(false);
   const [savedLists, setSavedLists] = useState<SavedListSummary[]>([]);
@@ -391,6 +427,13 @@ export function CampaignComposer({
       }
       if (channel === "email") {
         payload.subject = subject.trim() || "Mensagem da Vigor Comercial Lda";
+        if (emailImage) {
+          payload.emailImageId = await uploadPendingImage(emailImage, token, onUnauthorized);
+          payload.emailLayout = emailLayout;
+          if (emailLayout === "text-image-text" && emailTextAfter.trim()) {
+            payload.emailTextAfter = emailTextAfter.trim();
+          }
+        }
       }
       if (scheduleEnabled && scheduledLocal) {
         payload.scheduledAt = new Date(scheduledLocal).toISOString();
@@ -402,6 +445,8 @@ export function CampaignComposer({
         onUnauthorized,
       });
       setCreatedResult(res);
+      setEmailImage(null);
+      setEmailTextAfter("");
       setRecipientsRaw("");
       setImportReport(null);
       setScheduledLocal("");
@@ -459,6 +504,13 @@ export function CampaignComposer({
       }
       if (channel === "email") {
         payload.subject = `[Teste] ${subject.trim() || "Mensagem da Vigor Comercial Lda"}`;
+        if (emailImage) {
+          payload.emailImageId = await uploadPendingImage(emailImage, token, onUnauthorized);
+          payload.emailLayout = emailLayout;
+          if (emailLayout === "text-image-text" && emailTextAfter.trim()) {
+            payload.emailTextAfter = emailTextAfter.trim();
+          }
+        }
       }
       const res = await apiRequest<CreateCampaignResponse>("/api/campaigns", {
         method: "POST",
@@ -496,6 +548,18 @@ export function CampaignComposer({
     channel === "sms" && message.length > 0
       ? Math.ceil(message.length / 160)
       : 0;
+
+  const emailMainText =
+    message.trim() ||
+    "Escreva o conteúdo do e-mail para pré-visualizar a apresentação.";
+  const emailAfterText = emailTextAfter.trim();
+  const emailImg = emailImageUrl ? (
+    <img
+      src={emailImageUrl}
+      alt="Imagem do e-mail"
+      className="w-full max-h-48 rounded-lg object-cover"
+    />
+  ) : null;
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -676,6 +740,104 @@ export function CampaignComposer({
             </div>
           </div>
         </div>
+
+        {channel === "email" && (
+          <div className="rounded-xl border border-zinc-200 bg-white p-4 space-y-3">
+            <h3 className="text-sm font-semibold text-zinc-900">
+              Imagem do e-mail (opcional)
+            </h3>
+            {emailImage && emailImageUrl ? (
+              <div className="flex items-center gap-3">
+                <img
+                  src={emailImageUrl}
+                  alt="Pré-visualização da imagem do e-mail"
+                  className="h-16 w-16 rounded-lg border border-zinc-200 object-cover"
+                />
+                <div className="min-w-0 flex-1 truncate text-xs text-zinc-600">
+                  {emailImage.name}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEmailImage(null)}
+                  aria-label="Remover imagem"
+                  className="p-1 text-zinc-500 hover:text-red-600 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ) : (
+              <label className="min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer">
+                <ImagePlus className="h-3.5 w-3.5" />
+                <span>Adicionar imagem</span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    if (file.type !== "image/jpeg" && file.type !== "image/png") {
+                      setError("A imagem tem de ser JPEG ou PNG.");
+                      return;
+                    }
+                    if (file.size > 2 * 1024 * 1024) {
+                      setError("A imagem do e-mail pode ter no máximo 2 MB.");
+                      return;
+                    }
+                    setError(null);
+                    setEmailImage(file);
+                  }}
+                />
+              </label>
+            )}
+            {emailImage && (
+              <>
+                <div>
+                  <label
+                    htmlFor="email-layout"
+                    className="block text-xs font-semibold text-zinc-900 mb-1.5"
+                  >
+                    Disposição
+                  </label>
+                  <select
+                    id="email-layout"
+                    value={emailLayout}
+                    onChange={(e) => setEmailLayout(e.target.value as EmailLayout)}
+                    className="w-full min-h-[40px] rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900"
+                  >
+                    <option value="image-first">Imagem no topo, texto por baixo</option>
+                    <option value="text-first">Texto no topo, imagem por baixo</option>
+                    <option value="text-image-text">Texto, imagem e outro texto</option>
+                  </select>
+                </div>
+                {emailLayout === "text-image-text" && (
+                  <div>
+                    <label
+                      htmlFor="email-text-after"
+                      className="block text-xs font-semibold text-zinc-900 mb-1.5"
+                    >
+                      Texto depois da imagem
+                    </label>
+                    <textarea
+                      id="email-text-after"
+                      rows={3}
+                      maxLength={1024}
+                      value={emailTextAfter}
+                      onChange={(e) => setEmailTextAfter(e.target.value)}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900"
+                    />
+                  </div>
+                )}
+              </>
+            )}
+            <p className="text-[11px] text-zinc-500 leading-relaxed">
+              JPEG ou PNG, até 2 MB. A caixa Mensagem é o texto principal. A imagem
+              vai dentro de cada e-mail, por isso prefira uma imagem leve (até cerca
+              de 500 KB).
+            </p>
+          </div>
+        )}
 
         {channel === "whatsapp" && (
           <TemplateManager
@@ -1006,10 +1168,14 @@ export function CampaignComposer({
                 </div>
 
                 <div className="bg-white min-h-[420px] p-4 flex flex-col justify-between text-xs text-zinc-800">
-                  <p className="whitespace-pre-wrap leading-relaxed">
-                    {message.trim() ||
-                      "Escreva o conteúdo do e-mail para pré-visualizar a apresentação."}
-                  </p>
+                  <div className="space-y-3">
+                    {emailLayout === "image-first" && emailImg}
+                    <p className="whitespace-pre-wrap leading-relaxed">{emailMainText}</p>
+                    {emailLayout !== "image-first" && emailImg}
+                    {emailLayout === "text-image-text" && emailImageUrl && emailAfterText && (
+                      <p className="whitespace-pre-wrap leading-relaxed">{emailAfterText}</p>
+                    )}
+                  </div>
                   <div className="pt-4 mt-6 border-t border-zinc-200 text-[11px] text-zinc-500">
                     Para deixar de receber estes e-mails, confirme o
                     cancelamento aqui: https://.../unsubscribe/...

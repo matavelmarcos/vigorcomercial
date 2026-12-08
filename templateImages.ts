@@ -194,3 +194,62 @@ export function registerTemplateImageRoutes(app: Express, deps: { dir: string })
     }
   });
 }
+
+// ---------- Imagens de campanhas de e-mail ----------
+
+const CAMPAIGN_ID_PATTERN = /^VIG-[0-9A-Za-z-]{1,40}$/;
+const emailDir = (dir: string) => path.join(imagesDir(dir), "email");
+
+export function saveCampaignImage(dir: string, campaignId: string, image: ImageData): void {
+  if (!CAMPAIGN_ID_PATTERN.test(campaignId)) throw new Error("ID de campanha inválido.");
+  fs.mkdirSync(emailDir(dir), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(emailDir(dir), `${campaignId}.${image.ext}`), image.buffer, {
+    mode: 0o600,
+  });
+}
+
+export function readCampaignImage(dir: string, campaignId: string): ImageData | null {
+  if (!CAMPAIGN_ID_PATTERN.test(campaignId)) return null;
+  for (const ext of ["jpg", "png"]) {
+    try {
+      const buffer = fs.readFileSync(path.join(emailDir(dir), `${campaignId}.${ext}`));
+      const kind = detectImage(buffer);
+      if (kind) return { buffer, ...kind };
+    } catch {
+      // Tenta a extensão seguinte.
+    }
+  }
+  return null;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// Monta o e-mail com a imagem (anexada com o cid) na posição escolhida.
+export function buildEmailHtml(options: {
+  layout: unknown;
+  text: string;
+  textAfter: string;
+  unsubscribeUrl: string;
+  cid: string;
+}): string {
+  const block = (value: string) =>
+    `<div style="margin:0 0 16px;font-size:15px;line-height:1.5;color:#222222;">${escapeHtml(value).replace(/\r?\n/g, "<br>")}</div>`;
+  const image = `<img src="cid:${options.cid}" alt="Imagem" style="display:block;max-width:100%;height:auto;border:0;margin:0 0 16px;">`;
+  let parts: string[];
+  if (options.layout === "text-first") {
+    parts = [block(options.text), image];
+  } else if (options.layout === "text-image-text") {
+    parts = [block(options.text), image];
+    if (options.textAfter) parts.push(block(options.textAfter));
+  } else {
+    parts = [image, block(options.text)];
+  }
+  const url = escapeHtml(options.unsubscribeUrl);
+  return `<!DOCTYPE html><html><body style="margin:0;padding:16px;background:#ffffff;"><div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;">${parts.join("")}<p style="margin:24px 0 0;font-size:12px;color:#666666;">Para deixar de receber estes e-mails, <a href="${url}">confirme o cancelamento aqui</a>.</p></div></body></html>`;
+}

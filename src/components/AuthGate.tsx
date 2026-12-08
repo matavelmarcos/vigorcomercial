@@ -1,3 +1,4 @@
+import { getHoursSummary } from "../lib/messagingRules";
 import { useState, type FormEvent } from "react";
 import { Lock, ShieldCheck } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
@@ -9,6 +10,8 @@ interface AuthGateProps {
   envConfigured: boolean;
   onAuthenticated: (token: string, user: string) => void;
 }
+
+const AUTH_HOURS = getHoursSummary();
 
 export function AuthGate({
   requiresSetup,
@@ -82,13 +85,13 @@ export function AuthGate({
               <div className="flex items-center justify-between gap-4">
                 <dt className="text-slate-300">Segunda a sexta-feira</dt>
                 <dd className="font-mono text-white tabular-nums">
-                  08:00h às 19:00h
+                  {AUTH_HOURS.weekdays}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-4">
                 <dt className="text-slate-300">Sábado</dt>
                 <dd className="font-mono text-white tabular-nums">
-                  09:30h às 13:00h
+                  {AUTH_HOURS.saturday}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-4">

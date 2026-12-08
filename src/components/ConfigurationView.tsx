@@ -113,13 +113,13 @@ export function ConfigurationView({ status }: ConfigurationViewProps) {
             <div className="py-2.5 flex items-center justify-between gap-4">
               <dt className="text-zinc-600">Segunda a sexta-feira</dt>
               <dd className="font-mono text-zinc-900 tabular-nums">
-                {status?.hours.weekdays || "08:00–19:00"}
+                {status?.hours.weekdays || "—"}
               </dd>
             </div>
             <div className="py-2.5 flex items-center justify-between gap-4">
               <dt className="text-zinc-600">Sábado</dt>
               <dd className="font-mono text-zinc-900 tabular-nums">
-                {status?.hours.saturday || "09:30–13:00"}
+                {status?.hours.saturday || "—"}
               </dd>
             </div>
             <div className="py-2.5 flex items-center justify-between gap-4">

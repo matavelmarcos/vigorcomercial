@@ -14,6 +14,7 @@ import {
   Cake,
 } from "lucide-react";
 import { apiRequest } from "./lib/apiClient";
+import { getBusinessSchedule } from "./lib/messagingRules";
 import { BrandLogo } from "./components/BrandLogo";
 import { AuthGate } from "./components/AuthGate";
 import { CampaignsView } from "./components/CampaignsView";
@@ -53,6 +54,8 @@ const TAB_SUBTITLES: Record<WorkspaceTab, string> = {
   logs: "Registos cronológicos de envios, falhas e exclusões",
   config: "Horário comercial, integrações e webhooks",
 };
+
+const SCHEDULE = getBusinessSchedule();
 
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
@@ -357,21 +360,18 @@ export default function App() {
                 <Clock className="h-4 w-4 text-zinc-800 shrink-0" />
                 <span>Horário de Atendimento Automático</span>
               </div>
-              <div className="grid grid-cols-2 divide-x divide-[#D6C18E] text-center gap-4">
-                <div className="pr-2">
-                  <div className="text-[11px] text-zinc-700">
-                    Segunda a Sexta-feira
+              <div
+                className="grid divide-x divide-[#D6C18E] text-center gap-4"
+                style={{ gridTemplateColumns: `repeat(${SCHEDULE.length}, minmax(0, 1fr))` }}
+              >
+                {SCHEDULE.map((row) => (
+                  <div key={row.label} className="px-2">
+                    <div className="text-[11px] text-zinc-700">{row.label}</div>
+                    <div className="text-xs font-bold text-zinc-950 font-mono tabular-nums mt-0.5">
+                      {row.hours}
+                    </div>
                   </div>
-                  <div className="text-xs font-bold text-zinc-950 font-mono tabular-nums mt-0.5">
-                    08:00h às 19:00h
-                  </div>
-                </div>
-                <div className="pl-4">
-                  <div className="text-[11px] text-zinc-700">Sábado</div>
-                  <div className="text-xs font-bold text-zinc-950 font-mono tabular-nums mt-0.5">
-                    09:30h às 13:00h
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
           </div>

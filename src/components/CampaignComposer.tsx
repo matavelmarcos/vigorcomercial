@@ -35,6 +35,7 @@ import {
   normalizeAddress,
   withinBusinessHours,
   nextAllowedTime,
+  getBusinessSchedule,
   type Channel,
 } from "../lib/messagingRules";
 import type { CreateCampaignResponse, StatusResponse } from "../types/api";
@@ -109,6 +110,8 @@ function parseRecipientText(raw: string, channel: Channel): string[] {
 // Botão "Testar Mensagem" da página Envio em Massa.
 // false = escondido, true = visível.
 const SHOW_TEST_BUTTON = false;
+
+const OPEN_ROWS = getBusinessSchedule().filter((row) => row.hours !== "Fechado");
 
 const DEFAULT_SAMPLE_MESSAGE =
   "Olá, prezado cliente!\nA Vigor Comercial Lda agradece a sua preferência!\nEstamos sempre ao seu dispor para oferecer as melhores soluções.\n\n+351 913 678 209\n\nJuntos, construímos um futuro melhor!\nVigor Comercial Lda";
@@ -1001,9 +1004,13 @@ export function CampaignComposer({
             <p className="text-xs text-zinc-800 leading-relaxed">
               O envio será feito automaticamente, dentro do horário de
               atendimento:{" "}
-              <span className="font-semibold">08:00h–19:00</span> (Segunda a
-              Sexta) e <span className="font-semibold">09:30h–13:00</span>{" "}
-              (Sábado).
+              {OPEN_ROWS.map((row, i) => (
+                <span key={row.label}>
+                  {i === 0 ? "" : i === OPEN_ROWS.length - 1 ? " e " : ", "}
+                  <span className="font-semibold">{row.hours}</span> ({row.label})
+                </span>
+              ))}
+              .
             </p>
           </div>
         </div>

@@ -33,6 +33,7 @@ import {
   upsertTemplates,
   hasFreshApprovedTemplate,
   markTemplateStale,
+  getHoursSummary,
 } from "./src/lib/messagingRules.ts";
 import type {
   Channel,
@@ -801,7 +802,7 @@ app.get("/api/status", (req: Request, res: Response) => {
     timeZone: TZ,
     isWithinBusinessHours: openNow,
     nextAllowedTime: nextOpenIso,
-    hours: { weekdays: "08:00–19:00", saturday: "09:30–19:00", sunday: "Fechado" },
+    hours: getHoursSummary(),
     campaigns: db.campaigns.length,
     pendingCampaigns: db.campaigns.filter((c) => c.status === "pending").length,
     optOutsCount: db.optOuts.length,

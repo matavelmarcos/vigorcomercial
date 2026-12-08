@@ -213,8 +213,8 @@ export type Channel = "whatsapp" | "sms" | "email";
 	  Wed: [8 * 60, 19 * 60],
 	  Thu: [8 * 60, 19 * 60],
 	  Fri: [8 * 60, 19 * 60],
-	  Sat: [8 * 60, 23 * 60], // sábado 08:00 às 23:00
-	  Sun: [0 * 60, 24 * 60], // tire o // para abrir ao domingo
+	  Sat: [8 * 60, 19 * 60], // sábado 08:00 às 19:00
+	  Sun: [0, 0], // domingo fechado (para abrir, ex.: [9 * 60, 13 * 60])
 	};
 
 	export function withinBusinessHours(
@@ -239,3 +239,52 @@ export type Channel = "whatsapp" | "sms" | "email";
 	  }
 	  throw new Error("Não foi possível encontrar o próximo horário de atendimento.");
 	}
+
+// Os ecrãs leem os horários daqui (HOURS é o único sítio onde se definem).
+const DAY_KEYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const DAY_NAMES_PT = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
+
+function clockText(minutes: number): string {
+  if (minutes >= 24 * 60) return "24:00";
+  const hh = String(Math.floor(minutes / 60)).padStart(2, "0");
+  const mm = String(minutes % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function hoursOf(key: string): string {
+  const table = HOURS as unknown as Record<string, [number, number] | undefined>;
+  const h = table[key];
+  return h && h[0] < h[1] ? `${clockText(h[0])}h às ${clockText(h[1])}h` : "Fechado";
+}
+
+export interface ScheduleRow {
+  label: string;
+  hours: string;
+}
+
+// Junta os dias seguidos com o mesmo horário: "Segunda a Sábado", "Domingo".
+export function getBusinessSchedule(): ScheduleRow[] {
+  const entries = DAY_KEYS.map((key, i) => ({ name: DAY_NAMES_PT[i], hours: hoursOf(key) }));
+  const rows: ScheduleRow[] = [];
+  let start = 0;
+  for (let i = 1; i <= entries.length; i++) {
+    if (i === entries.length || entries[i].hours !== entries[start].hours) {
+      const first = entries[start].name;
+      const last = entries[i - 1].name;
+      rows.push({
+        label: start === i - 1 ? first : `${first} a ${last}`,
+        hours: entries[start].hours,
+      });
+      start = i;
+    }
+  }
+  return rows;
+}
+
+// Formato usado por /api/status e pelo ecrã de Configurações.
+export function getHoursSummary(): { weekdays: string; saturday: string; sunday: string } {
+  const weekdays = Array.from(
+    new Set(["Mon", "Tue", "Wed", "Thu", "Fri"].map((key) => hoursOf(key)))
+  ).join(" / ");
+  return { weekdays, saturday: hoursOf("Sat"), sunday: hoursOf("Sun") };
+}

@@ -16,6 +16,7 @@ interface TemplateManagerProps {
   selected: TemplateItem | null;
   onSelect: (template: TemplateItem | null) => void;
   onDraftImageChange?: (url: string | null) => void;
+  showCreator?: boolean;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -43,6 +44,7 @@ export function TemplateManager({
   selected,
   onSelect,
   onDraftImageChange,
+  showCreator = true,
 }: TemplateManagerProps) {
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -171,23 +173,26 @@ export function TemplateManager({
 
       <p className="text-xs text-zinc-600 leading-relaxed">
         O WhatsApp só deixa iniciar conversas com modelos aprovados. Escolha um
-        modelo aprovado para usar o texto dele, ou escreva um texto novo na
-        caixa acima, dê-lhe um nome e envie-o para aprovação.
+        {showCreator
+          ? "modelo aprovado para usar o texto dele, ou escreva um texto novo na caixa acima, dê-lhe um nome e envie-o para aprovação."
+          : "modelo aprovado para a campanha. Para criar um modelo novo, use o botão abaixo."}
       </p>
 
       <a
         href="https://business.facebook.com/latest/whatsapp_manager/message_templates"
         target="_blank"
         rel="noopener noreferrer"
-        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
+        className="w-full min-h-[52px] inline-flex items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-[#C89B3C] via-[#B8892E] to-[#A47620] px-5 py-3 text-sm font-semibold text-white shadow-xs hover:brightness-95"
       >
-        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+        <ExternalLink className="h-5 w-5 shrink-0" aria-hidden="true" />
         <span>Criar modelo avançado na Meta</span>
       </a>
       <p className="text-[11px] text-zinc-500 leading-relaxed">
-        Aqui só funcionam modelos com texto fixo, sem variáveis como {"{{1}}"}. Se o modelo
-        tiver imagem, tem de ser criado nesta app. Depois de criar na Meta, volte e toque em
-        Atualizar.
+        Aqui só funcionam modelos com texto fixo, sem variáveis como {"{{1}}"}.{" "}
+        {showCreator
+          ? "Se o modelo tiver imagem, tem de ser criado nesta app. "
+          : "Modelos com imagem criados na Meta ainda não podem ser enviados por esta app. "}
+        Depois de criar na Meta, volte e toque em Atualizar.
       </p>
 
       {error && (
@@ -245,7 +250,7 @@ export function TemplateManager({
         )}
       </div>
 
-      <div className="border-t border-zinc-200 pt-3 space-y-2.5">
+      <div className={showCreator ? "border-t border-zinc-200 pt-3 space-y-2.5" : "hidden"}>
         <div>
           <label
             htmlFor="template-label"

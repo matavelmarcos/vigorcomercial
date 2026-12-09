@@ -120,6 +120,10 @@ function parseRecipientText(raw: string, channel: Channel): string[] {
 // false = escondido, true = visível.
 const SHOW_TEST_BUTTON = false;
 
+// Mostra o editor de texto para criar modelos novos nesta app (WhatsApp).
+// false = só se escolhem modelos aprovados e a criação é feita na Meta.
+const SHOW_TEMPLATE_EDITOR = false;
+
 const OPEN_ROWS = getBusinessSchedule().filter((row) => row.hours !== "Fechado");
 
 const DEFAULT_SAMPLE_MESSAGE =
@@ -200,6 +204,7 @@ export function CampaignComposer({
   // Rascunho: o texto da caixa (e a imagem escolhida) ainda não foi aprovado.
   const showingDraft =
     channel === "whatsapp" &&
+    SHOW_TEMPLATE_EDITOR &&
     (draftImageUrl !== null ||
       !selectedTemplate ||
       !textsAreEqual(message, selectedTemplate.body));
@@ -803,7 +808,7 @@ export function CampaignComposer({
           </div>
         )}
 
-        <div>
+        <div className={channel === "whatsapp" && !SHOW_TEMPLATE_EDITOR ? "hidden" : undefined}>
           <div className="flex items-center justify-between gap-4 mb-1.5">
             <label
               htmlFor="campaign-message"
@@ -985,6 +990,7 @@ export function CampaignComposer({
             draft={message}
             selected={selectedTemplate}
             onDraftImageChange={setDraftImageUrl}
+            showCreator={SHOW_TEMPLATE_EDITOR}
             onSelect={(template) => {
               setSelectedTemplate(template);
               if (template) setMessage(template.body);
@@ -1256,7 +1262,9 @@ export function CampaignComposer({
                     )}
                     <p className="whitespace-pre-wrap leading-relaxed">
                       {previewText ||
-                        "Escreva o texto do modelo para ver como o cliente vai receber a mensagem no WhatsApp."}
+                        (SHOW_TEMPLATE_EDITOR
+                          ? "Escreva o texto do modelo para ver como o cliente vai receber a mensagem no WhatsApp."
+                          : "Escolha um modelo aprovado para ver como o cliente vai receber a mensagem no WhatsApp.")}
                     </p>
                     <div className="flex items-center justify-end gap-1 text-[10px] text-zinc-500 font-mono tabular-nums">
                       <span>{nowTime}</span>

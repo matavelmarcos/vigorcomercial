@@ -1,6 +1,6 @@
 import { getHoursSummary } from "../lib/messagingRules";
 import { useState, type FormEvent } from "react";
-import { Lock, ShieldCheck } from "lucide-react";
+import { Eye, EyeOff, Lock, ShieldCheck } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
 import { apiRequest } from "../lib/apiClient";
 import type { AuthSuccessResponse } from "../types/api";
@@ -21,6 +21,7 @@ export function AuthGate({
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -155,15 +156,30 @@ export function AuthGate({
               </div>
 
               <div>
-                <label
-                  htmlFor="auth-password"
-                  className="block text-sm font-medium text-zinc-800 mb-1.5"
-                >
-                  Palavra-passe
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-sm font-medium text-zinc-800"
+                  >
+                    Palavra-passe
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-pressed={showPassword}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 cursor-pointer"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{showPassword ? "Ocultar" : "Mostrar"}</span>
+                  </button>
+                </div>
                 <input
                   id="auth-password"
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   autoComplete={requiresSetup ? "new-password" : "current-password"}
                   required
                   value={password}
@@ -187,7 +203,7 @@ export function AuthGate({
                   </label>
                   <input
                     id="auth-confirm-password"
-                    type="password"
+                    type={showPassword ? "text" : "password"}
                     autoComplete="new-password"
                     required
                     value={confirmPassword}

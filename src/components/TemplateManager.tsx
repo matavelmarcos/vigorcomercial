@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ImagePlus, RefreshCw, Send, X } from "lucide-react";
+import { ExternalLink, ImagePlus, RefreshCw, Send, X } from "lucide-react";
 import { apiRequest } from "../lib/apiClient";
 import {
   blocksNewTemplate,
@@ -173,6 +173,21 @@ export function TemplateManager({
         O WhatsApp só deixa iniciar conversas com modelos aprovados. Escolha um
         modelo aprovado para usar o texto dele, ou escreva um texto novo na
         caixa acima, dê-lhe um nome e envie-o para aprovação.
+      </p>
+
+      <a
+        href="https://business.facebook.com/latest/whatsapp_manager/message_templates"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
+      >
+        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Criar modelo avançado na Meta</span>
+      </a>
+      <p className="text-[11px] text-zinc-500 leading-relaxed">
+        Aqui só funcionam modelos com texto fixo, sem variáveis como {"{{1}}"}. Se o modelo
+        tiver imagem, tem de ser criado nesta app. Depois de criar na Meta, volte e toque em
+        Atualizar.
       </p>
 
       {error && (

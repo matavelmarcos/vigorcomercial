@@ -443,17 +443,18 @@ export function CampaignComposer({
 
   // Envia as imagens e devolve os blocos pela ordem escolhida (null = e-mail simples).
   async function buildEmailBlocksPayload(): Promise<{
-    blocks: Array<{ type: "text"; text: string } | { type: "image"; imageId: string }>;
+    blocks: Array<{ type: "text"; text: string } | { type: "image"; imageId: string; name: string }>;
     plainText: string;
   } | null> {
     if (emailBlocks.length <= 1) return null;
-    const blocks: Array<{ type: "text"; text: string } | { type: "image"; imageId: string }> = [];
+    const blocks: Array<{ type: "text"; text: string } | { type: "image"; imageId: string; name: string }> = [];
     const texts: string[] = [];
     for (const block of emailBlocks) {
       if (block.kind === "image") {
         blocks.push({
           type: "image",
           imageId: await uploadPendingImage(block.file, token, onUnauthorized),
+          name: block.file.name,
         });
       } else {
         const value = (block.kind === "main" ? message : block.text).trim();

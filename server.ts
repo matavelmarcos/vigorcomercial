@@ -1245,7 +1245,7 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
         return;
       }
       const stored: Array<
-        { type: "text"; text: string } | { type: "image"; key: string }
+        { type: "text"; text: string } | { type: "image"; key: string; name?: string }
       > = [];
       const images: NonNullable<ReturnType<typeof readPendingImage>>[] = [];
       const pendingIds: string[] = [];
@@ -1255,6 +1255,7 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
           type?: unknown;
           text?: unknown;
           imageId?: unknown;
+          name?: unknown;
         };
         if (block.type === "text") {
           const value =
@@ -1277,7 +1278,15 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
             return;
           }
           totalBytes += image.buffer.length;
-          stored.push({ type: "image", key: `i${images.length}` });
+          const imageName =
+            typeof block.name === "string"
+              ? block.name.replace(/[\u0000-\u001f]/g, "").slice(0, 100)
+              : "";
+          stored.push({
+            type: "image",
+            key: `i${images.length}`,
+            ...(imageName ? { name: imageName } : {}),
+          });
           images.push(image);
           pendingIds.push(block.imageId);
         }
@@ -1339,7 +1348,24 @@ app.get("/api/campaigns/:id", (req: Request, res: Response) => {
     res.status(404).json({ error: "Campanha não encontrada." });
     return;
   }
-  res.json(campaign);
+  const extra = campaign as typeof campaign & {
+    emailImageKey?: unknown;
+    emailBlocks?: unknown;
+  };
+  const legacyEmailImage =
+    campaign.channel === "email" && !Array.isArray(extra.emailBlocks)
+      ? extra.emailImageKey === "birthday"
+        ? readBirthdayImage(__dirname) !== null
+        : readCampaignImage(__dirname, campaign.id) !== null
+      : false;
+  res.json({
+    ...campaign,
+    legacyEmailImage,
+    templateHasImage:
+      campaign.channel === "whatsapp" && campaign.templateName
+        ? hasTemplateImage(__dirname, campaign.templateName)
+        : false,
+  });
 });
 
 app.post("/api/campaigns/:id/cancel", (req: Request, res: Response) => {

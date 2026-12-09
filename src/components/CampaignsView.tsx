@@ -565,9 +565,7 @@ export function CampaignsView({
                   <div className="text-xs font-medium text-zinc-500">
                     Conteúdo enviado
                   </div>
-                  <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 text-xs text-zinc-800 whitespace-pre-wrap leading-relaxed">
-                    {detail.message}
-                  </div>
+                  <CampaignContent detail={detail} />
                   <div className="text-xs text-zinc-500 space-y-1 font-mono tabular-nums pt-1">
                     <div>
                       Criada: {formatDateTime(detail.createdAt, timeZone)}
@@ -621,4 +619,73 @@ export function CampaignsView({
       </div>
     </div>
   );
+}
+
+
+function ImageBox({ label }: { label: string }) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-white px-3 py-3 text-zinc-600">
+      <span aria-hidden="true">🖼️</span>
+      <span className="min-w-0 truncate">{label}</span>
+    </div>
+  );
+}
+
+// Conteúdo enviado: o texto e, no sítio certo, uma caixa por cada imagem.
+function CampaignContent({ detail }: { detail: CampaignDetail }) {
+  const box =
+    "rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 text-xs text-zinc-800 leading-relaxed space-y-2.5";
+  const paragraph = (value: string, key: string) => (
+    <div key={key} className="whitespace-pre-wrap">
+      {value}
+    </div>
+  );
+
+  if (detail.channel === "email" && Array.isArray(detail.emailBlocks)) {
+    let imageCount = 0;
+    return (
+      <div className={box}>
+        {detail.emailBlocks.map((block, i) => {
+          if (block.type === "image") {
+            imageCount += 1;
+            return (
+              <ImageBox
+                key={i}
+                label={block.name ? `Imagem: ${block.name}` : `Imagem ${imageCount}`}
+              />
+            );
+          }
+          return paragraph(block.text, String(i));
+        })}
+      </div>
+    );
+  }
+
+  if (detail.channel === "email" && detail.legacyEmailImage) {
+    const textFirst =
+      detail.emailLayout === "text-first" || detail.emailLayout === "text-image-text";
+    return (
+      <div className={box}>
+        {!textFirst && <ImageBox label="Imagem do e-mail" />}
+        {paragraph(detail.message, "message")}
+        {textFirst && <ImageBox label="Imagem do e-mail" />}
+        {detail.emailLayout === "text-image-text" && detail.emailTextAfter
+          ? paragraph(detail.emailTextAfter, "after")
+          : null}
+      </div>
+    );
+  }
+
+  if (detail.channel === "whatsapp" && detail.templateHasImage) {
+    return (
+      <div className={box}>
+        <ImageBox
+          label={`Imagem do modelo${detail.templateName ? `: ${detail.templateName}` : ""}`}
+        />
+        {paragraph(detail.message, "message")}
+      </div>
+    );
+  }
+
+  return <div className={`${box} whitespace-pre-wrap`}>{detail.message}</div>;
 }

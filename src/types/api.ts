@@ -67,6 +67,14 @@ export interface CampaignDetail {
   scheduledAt: string;
   createdAt: string;
   recipients: RecipientEntry[];
+  templateName?: string;
+  templateHasImage?: boolean;
+  legacyEmailImage?: boolean;
+  emailLayout?: string;
+  emailTextAfter?: string;
+  emailBlocks?: Array<
+    { type: "text"; text: string } | { type: "image"; key: string; name?: string }
+  >;
 }
 
 export interface CreateCampaignResponse {

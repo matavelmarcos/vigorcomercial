@@ -164,9 +164,9 @@ export function TemplateManager({
           type="button"
           onClick={() => void load()}
           disabled={loading}
-          className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#14243D] px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-[#1A2E4D] disabled:opacity-60 cursor-pointer whitespace-nowrap"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
           <span>Atualizar</span>
         </button>
       </div>
@@ -187,12 +187,8 @@ export function TemplateManager({
         <ExternalLink className="h-5 w-5 shrink-0" aria-hidden="true" />
         <span>Criar modelo avançado na Meta</span>
       </a>
-      <p className="text-[11px] text-zinc-500 leading-relaxed">
-        Aqui só funcionam modelos com texto fixo, sem variáveis como {"{{1}}"}.{" "}
-        {showCreator
-          ? "Se o modelo tiver imagem, tem de ser criado nesta app. "
-          : "Modelos com imagem criados na Meta ainda não podem ser enviados por esta app. "}
-        Depois de criar na Meta, volte e toque em Atualizar.
+      <p className="text-xs font-medium text-zinc-700 leading-relaxed">
+        Depois de criar o modelo na Meta, volte aqui e clique em Atualizar para o ver na lista.
       </p>
 
       {error && (

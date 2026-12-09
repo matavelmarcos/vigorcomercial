@@ -134,6 +134,7 @@ export function CampaignComposer({
   const [channel, setChannel] = useState<Channel>("whatsapp");
   const [subject, setSubject] = useState("Mensagem da Vigor Comercial Lda");
   const [message, setMessage] = useState(DEFAULT_SAMPLE_MESSAGE);
+  const [clearedMessage, setClearedMessage] = useState<string | null>(null);
   const [recipientsRaw, setRecipientsRaw] = useState("");
   const [scheduleEnabled, setScheduleEnabled] = useState(true);
   const [scheduledLocal, setScheduledLocal] = useState("");
@@ -810,12 +811,39 @@ export function CampaignComposer({
             >
               {channel === "whatsapp" ? "Texto do novo modelo" : "Mensagem"}
             </label>
-            <span className="text-xs text-zinc-500 font-mono tabular-nums">
-              {message.length}/1024
-              {channel === "sms" && smsSegments > 0
-                ? ` · ${smsSegments} seg.`
-                : ""}
-            </span>
+            <div className="flex items-center gap-3">
+              {message.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearedMessage(message);
+                    setMessage("");
+                  }}
+                  className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-950 cursor-pointer"
+                >
+                  Limpar tudo
+                </button>
+              ) : (
+                clearedMessage !== null && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMessage(clearedMessage);
+                      setClearedMessage(null);
+                    }}
+                    className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-950 cursor-pointer"
+                  >
+                    Desfazer
+                  </button>
+                )
+              )}
+              <span className="text-xs text-zinc-500 font-mono tabular-nums">
+                {message.length}/1024
+                {channel === "sms" && smsSegments > 0
+                  ? ` · ${smsSegments} seg.`
+                  : ""}
+              </span>
+            </div>
           </div>
           <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 flex flex-col sm:flex-row gap-4 items-center">
             <textarea
@@ -823,7 +851,10 @@ export function CampaignComposer({
               rows={6}
               maxLength={1024}
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => {
+                setMessage(e.target.value);
+                setClearedMessage(null);
+              }}
               placeholder="Escreva a mensagem comercial da Vigor Comercial Lda..."
               className="w-full flex-1 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#B8892E] focus:outline-none focus:ring-2 focus:ring-[#B8892E]/15"
             />

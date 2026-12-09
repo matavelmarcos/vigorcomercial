@@ -292,3 +292,60 @@ export function readBirthdayImage(dir: string): ImageData | null {
 export function hasBirthdayImage(dir: string): boolean {
   return readBirthdayImage(dir) !== null;
 }
+
+// ---------- E-mail com blocos (texto e várias imagens) ----------
+
+export interface BlocksEmail {
+  html: string;
+  attachments: Array<{
+    filename: string;
+    content: Buffer;
+    contentType: string;
+    cid: string;
+    contentDisposition: "inline";
+  }>;
+}
+
+// Monta o e-mail pela ordem dos blocos guardados na campanha (emailBlocks).
+// Devolve null se a campanha não usa blocos.
+export function buildBlocksEmail(
+  dir: string,
+  campaign: unknown,
+  unsubscribeUrl: string
+): BlocksEmail | null {
+  const source = campaign as { id?: unknown; emailBlocks?: unknown } | undefined;
+  if (!source || typeof source.id !== "string" || !Array.isArray(source.emailBlocks)) {
+    return null;
+  }
+  const parts: string[] = [];
+  const attachments: BlocksEmail["attachments"] = [];
+  for (const raw of source.emailBlocks) {
+    const block = (raw && typeof raw === "object" ? raw : {}) as {
+      type?: unknown;
+      text?: unknown;
+      key?: unknown;
+    };
+    if (block.type === "text" && typeof block.text === "string") {
+      parts.push(
+        `<div style="margin:0 0 16px;font-size:15px;line-height:1.5;color:#222222;">${escapeHtml(block.text).replace(/\r?\n/g, "<br>")}</div>`
+      );
+    } else if (block.type === "image" && typeof block.key === "string") {
+      const image = readCampaignImage(dir, `${source.id}-${block.key}`);
+      if (!image) throw new Error("Imagem do e-mail não encontrada neste servidor.");
+      const cid = `vigor-image-${attachments.length}`;
+      attachments.push({
+        filename: `imagem-${attachments.length + 1}.${image.ext}`,
+        content: image.buffer,
+        contentType: image.mime,
+        cid,
+        contentDisposition: "inline",
+      });
+      parts.push(
+        `<img src="cid:${cid}" alt="Imagem" style="display:block;max-width:100%;height:auto;border:0;margin:0 0 16px;">`
+      );
+    }
+  }
+  const url = escapeHtml(unsubscribeUrl);
+  const html = `<!DOCTYPE html><html><body style="margin:0;padding:16px;background:#ffffff;"><div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;">${parts.join("")}<p style="margin:24px 0 0;font-size:12px;color:#666666;">Para deixar de receber estes e-mails, <a href="${url}">confirme o cancelamento aqui</a>.</p></div></body></html>`;
+  return { html, attachments };
+}

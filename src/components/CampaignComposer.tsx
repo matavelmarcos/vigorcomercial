@@ -21,6 +21,8 @@ import {
   Battery,
   X,
   ImagePlus,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import { readSheet } from "read-excel-file/browser";
 import { apiRequest } from "../lib/apiClient";
@@ -44,7 +46,14 @@ import { BrandLogo } from "./BrandLogo";
 import { textsAreEqual } from "../lib/templateSimilarity";
 import { TemplateManager } from "./TemplateManager";
 
-type EmailLayout = "image-first" | "text-first" | "text-image-text";
+type EmailBlock =
+  | { id: string; kind: "main" }
+  | { id: string; kind: "text"; text: string }
+  | { id: string; kind: "image"; file: File; url: string };
+
+const MAX_EMAIL_IMAGES = 6;
+const MAX_EMAIL_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_EMAIL_TOTAL_BYTES = 4 * 1024 * 1024;
 
 async function uploadPendingImage(
   file: File,
@@ -133,18 +142,9 @@ export function CampaignComposer({
     useState<TemplateItem | null>(null);
   const [draftImageUrl, setDraftImageUrl] = useState<string | null>(null);
   const [approvedImageUrl, setApprovedImageUrl] = useState<string | null>(null);
-  const [emailImage, setEmailImage] = useState<File | null>(null);
-  const [emailImageUrl, setEmailImageUrl] = useState<string | null>(null);
-  const [emailLayout, setEmailLayout] = useState<EmailLayout>("image-first");
-  const [emailTextAfter, setEmailTextAfter] = useState("");
-
-  useEffect(() => {
-    const url = emailImage ? URL.createObjectURL(emailImage) : null;
-    setEmailImageUrl(url);
-    return () => {
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [emailImage]);
+  const [emailBlocks, setEmailBlocks] = useState<EmailBlock[]>([
+    { id: "main", kind: "main" },
+  ]);
 
   const [importing, setImporting] = useState(false);
   const [savedLists, setSavedLists] = useState<SavedListSummary[]>([]);
@@ -366,6 +366,107 @@ export function CampaignComposer({
     }
   }
 
+  function newBlockId(): string {
+    return `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function addTextBlock() {
+    setEmailBlocks((prev) => [...prev, { id: newBlockId(), kind: "text", text: "" }]);
+  }
+
+  function addImageBlocks(files: File[]) {
+    let count = 0;
+    let total = 0;
+    for (const block of emailBlocks) {
+      if (block.kind === "image") {
+        count += 1;
+        total += block.file.size;
+      }
+    }
+    const accepted: EmailBlock[] = [];
+    for (const file of files) {
+      if (count + accepted.length >= MAX_EMAIL_IMAGES) {
+        setError(`No máximo ${MAX_EMAIL_IMAGES} imagens por e-mail.`);
+        break;
+      }
+      if (file.type !== "image/jpeg" && file.type !== "image/png") {
+        setError("As imagens têm de ser JPEG ou PNG.");
+        continue;
+      }
+      if (file.size > MAX_EMAIL_IMAGE_BYTES) {
+        setError("Cada imagem do e-mail pode ter no máximo 2 MB.");
+        continue;
+      }
+      if (total + file.size > MAX_EMAIL_TOTAL_BYTES) {
+        setError("As imagens juntas podem ter no máximo 4 MB.");
+        break;
+      }
+      total += file.size;
+      accepted.push({ id: newBlockId(), kind: "image", file, url: URL.createObjectURL(file) });
+    }
+    if (accepted.length > 0) setEmailBlocks((prev) => [...prev, ...accepted]);
+  }
+
+  function removeEmailBlock(id: string) {
+    setEmailBlocks((prev) => {
+      const target = prev.find((b) => b.id === id);
+      if (target && target.kind === "image") URL.revokeObjectURL(target.url);
+      return prev.filter((b) => b.id !== id);
+    });
+  }
+
+  function moveEmailBlock(id: string, delta: -1 | 1) {
+    setEmailBlocks((prev) => {
+      const index = prev.findIndex((b) => b.id === id);
+      const target = index + delta;
+      if (index < 0 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+
+  function updateTextBlock(id: string, text: string) {
+    setEmailBlocks((prev) =>
+      prev.map((b) => (b.id === id && b.kind === "text" ? { ...b, text } : b))
+    );
+  }
+
+  function resetEmailBlocks() {
+    setEmailBlocks((prev) => {
+      for (const b of prev) {
+        if (b.kind === "image") URL.revokeObjectURL(b.url);
+      }
+      return [{ id: "main", kind: "main" }];
+    });
+  }
+
+  // Envia as imagens e devolve os blocos pela ordem escolhida (null = e-mail simples).
+  async function buildEmailBlocksPayload(): Promise<{
+    blocks: Array<{ type: "text"; text: string } | { type: "image"; imageId: string }>;
+    plainText: string;
+  } | null> {
+    if (emailBlocks.length <= 1) return null;
+    const blocks: Array<{ type: "text"; text: string } | { type: "image"; imageId: string }> = [];
+    const texts: string[] = [];
+    for (const block of emailBlocks) {
+      if (block.kind === "image") {
+        blocks.push({
+          type: "image",
+          imageId: await uploadPendingImage(block.file, token, onUnauthorized),
+        });
+      } else {
+        const value = (block.kind === "main" ? message : block.text).trim();
+        if (!value) continue;
+        blocks.push({ type: "text", text: value });
+        texts.push(value);
+      }
+    }
+    const plainText =
+      texts.join("\n\n") || subject.trim() || "Mensagem da Vigor Comercial Lda";
+    return { blocks, plainText };
+  }
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setError(null);
@@ -378,7 +479,7 @@ export function CampaignComposer({
         );
         return;
       }
-    } else if (!message.trim()) {
+    } else if (!message.trim() && !(channel === "email" && emailBlocks.length > 1)) {
       setError("Escreva o conteúdo da mensagem antes de agendar.");
       return;
     }
@@ -430,12 +531,10 @@ export function CampaignComposer({
       }
       if (channel === "email") {
         payload.subject = subject.trim() || "Mensagem da Vigor Comercial Lda";
-        if (emailImage) {
-          payload.emailImageId = await uploadPendingImage(emailImage, token, onUnauthorized);
-          payload.emailLayout = emailLayout;
-          if (emailLayout === "text-image-text" && emailTextAfter.trim()) {
-            payload.emailTextAfter = emailTextAfter.trim();
-          }
+        const blocksPayload = await buildEmailBlocksPayload();
+        if (blocksPayload) {
+          payload.emailBlocks = blocksPayload.blocks;
+          payload.message = blocksPayload.plainText;
         }
       }
       if (scheduleEnabled && scheduledLocal) {
@@ -448,8 +547,7 @@ export function CampaignComposer({
         onUnauthorized,
       });
       setCreatedResult(res);
-      setEmailImage(null);
-      setEmailTextAfter("");
+      resetEmailBlocks();
       setRecipientsRaw("");
       setImportReport(null);
       setScheduledLocal("");
@@ -507,12 +605,10 @@ export function CampaignComposer({
       }
       if (channel === "email") {
         payload.subject = `[Teste] ${subject.trim() || "Mensagem da Vigor Comercial Lda"}`;
-        if (emailImage) {
-          payload.emailImageId = await uploadPendingImage(emailImage, token, onUnauthorized);
-          payload.emailLayout = emailLayout;
-          if (emailLayout === "text-image-text" && emailTextAfter.trim()) {
-            payload.emailTextAfter = emailTextAfter.trim();
-          }
+        const blocksPayload = await buildEmailBlocksPayload();
+        if (blocksPayload) {
+          payload.emailBlocks = blocksPayload.blocks;
+          payload.message = blocksPayload.plainText;
         }
       }
       const res = await apiRequest<CreateCampaignResponse>("/api/campaigns", {
@@ -555,14 +651,6 @@ export function CampaignComposer({
   const emailMainText =
     message.trim() ||
     "Escreva o conteúdo do e-mail para pré-visualizar a apresentação.";
-  const emailAfterText = emailTextAfter.trim();
-  const emailImg = emailImageUrl ? (
-    <img
-      src={emailImageUrl}
-      alt="Imagem do e-mail"
-      className="w-full max-h-48 rounded-lg object-cover"
-    />
-  ) : null;
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -746,98 +834,114 @@ export function CampaignComposer({
 
         {channel === "email" && (
           <div className="rounded-xl border border-zinc-200 bg-white p-4 space-y-3">
-            <h3 className="text-sm font-semibold text-zinc-900">
-              Imagem do e-mail (opcional)
-            </h3>
-            {emailImage && emailImageUrl ? (
-              <div className="flex items-center gap-3">
-                <img
-                  src={emailImageUrl}
-                  alt="Pré-visualização da imagem do e-mail"
-                  className="h-16 w-16 rounded-lg border border-zinc-200 object-cover"
-                />
-                <div className="min-w-0 flex-1 truncate text-xs text-zinc-600">
-                  {emailImage.name}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEmailImage(null)}
-                  aria-label="Remover imagem"
-                  className="p-1 text-zinc-500 hover:text-red-600 cursor-pointer"
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900">
+                Estrutura do e-mail (imagens e textos)
+              </h3>
+              <p className="mt-1 text-[11px] text-zinc-500 leading-relaxed">
+                O e-mail mostra os blocos pela ordem desta lista. A caixa Mensagem acima é o
+                bloco Mensagem principal; use as setas para o pôr antes ou depois das imagens.
+              </p>
+            </div>
+            <ul className="space-y-2">
+              {emailBlocks.map((block, index) => (
+                <li
+                  key={block.id}
+                  className="flex items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-2"
                 >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            ) : (
+                  <div className="min-w-0 flex-1">
+                    {block.kind === "main" && (
+                      <div className="py-1 text-xs text-zinc-700">
+                        <span className="font-semibold">Mensagem principal</span> (o texto da
+                        caixa acima)
+                      </div>
+                    )}
+                    {block.kind === "text" && (
+                      <textarea
+                        rows={3}
+                        maxLength={2000}
+                        value={block.text}
+                        onChange={(e) => updateTextBlock(block.id, e.target.value)}
+                        placeholder="Texto adicional"
+                        aria-label="Texto adicional"
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900"
+                      />
+                    )}
+                    {block.kind === "image" && (
+                      <div className="flex items-center gap-3">
+                        <img
+                          src={block.url}
+                          alt=""
+                          className="h-14 w-14 rounded-lg border border-zinc-200 object-cover"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-xs text-zinc-600">
+                          {block.file.name}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => moveEmailBlock(block.id, -1)}
+                      disabled={index === 0}
+                      aria-label="Mover para cima"
+                      className="p-1.5 text-zinc-600 hover:text-zinc-950 disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveEmailBlock(block.id, 1)}
+                      disabled={index === emailBlocks.length - 1}
+                      aria-label="Mover para baixo"
+                      className="p-1.5 text-zinc-600 hover:text-zinc-950 disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowDown className="h-4 w-4" />
+                    </button>
+                    {block.kind !== "main" && (
+                      <button
+                        type="button"
+                        onClick={() => removeEmailBlock(block.id)}
+                        aria-label="Remover bloco"
+                        className="p-1.5 text-zinc-500 hover:text-red-600 cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={addTextBlock}
+                className="min-h-[40px] inline-flex items-center rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer"
+              >
+                + Texto
+              </button>
               <label className="min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer">
                 <ImagePlus className="h-3.5 w-3.5" />
-                <span>Adicionar imagem</span>
+                <span>Adicionar imagens</span>
                 <input
                   type="file"
+                  multiple
                   accept="image/jpeg,image/png"
                   className="sr-only"
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
+                    const files = Array.from(e.target.files ?? []);
                     e.target.value = "";
-                    if (!file) return;
-                    if (file.type !== "image/jpeg" && file.type !== "image/png") {
-                      setError("A imagem tem de ser JPEG ou PNG.");
-                      return;
-                    }
-                    if (file.size > 2 * 1024 * 1024) {
-                      setError("A imagem do e-mail pode ter no máximo 2 MB.");
-                      return;
-                    }
+                    if (files.length === 0) return;
                     setError(null);
-                    setEmailImage(file);
+                    addImageBlocks(files);
                   }}
                 />
               </label>
-            )}
-            {emailImage && (
-              <>
-                <div>
-                  <label
-                    htmlFor="email-layout"
-                    className="block text-xs font-semibold text-zinc-900 mb-1.5"
-                  >
-                    Disposição
-                  </label>
-                  <select
-                    id="email-layout"
-                    value={emailLayout}
-                    onChange={(e) => setEmailLayout(e.target.value as EmailLayout)}
-                    className="w-full min-h-[40px] rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900"
-                  >
-                    <option value="image-first">Imagem no topo, texto por baixo</option>
-                    <option value="text-first">Texto no topo, imagem por baixo</option>
-                    <option value="text-image-text">Texto, imagem e outro texto</option>
-                  </select>
-                </div>
-                {emailLayout === "text-image-text" && (
-                  <div>
-                    <label
-                      htmlFor="email-text-after"
-                      className="block text-xs font-semibold text-zinc-900 mb-1.5"
-                    >
-                      Texto depois da imagem
-                    </label>
-                    <textarea
-                      id="email-text-after"
-                      rows={3}
-                      maxLength={1024}
-                      value={emailTextAfter}
-                      onChange={(e) => setEmailTextAfter(e.target.value)}
-                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900"
-                    />
-                  </div>
-                )}
-              </>
-            )}
+            </div>
             <p className="text-[11px] text-zinc-500 leading-relaxed">
-              JPEG ou PNG, até 2 MB. A caixa Mensagem é o texto principal. A imagem
-              vai dentro de cada e-mail, por isso prefira uma imagem leve (até cerca
-              de 500 KB).
+              JPEG ou PNG, até 2 MB cada, no máximo 6 imagens e 4 MB no total. As imagens vão
+              dentro de cada e-mail, por isso prefira imagens leves.
             </p>
           </div>
         )}
@@ -1176,12 +1280,25 @@ export function CampaignComposer({
 
                 <div className="bg-white min-h-[420px] p-4 flex flex-col justify-between text-xs text-zinc-800">
                   <div className="space-y-3">
-                    {emailLayout === "image-first" && emailImg}
-                    <p className="whitespace-pre-wrap leading-relaxed">{emailMainText}</p>
-                    {emailLayout !== "image-first" && emailImg}
-                    {emailLayout === "text-image-text" && emailImageUrl && emailAfterText && (
-                      <p className="whitespace-pre-wrap leading-relaxed">{emailAfterText}</p>
-                    )}
+                    {emailBlocks.map((block) => {
+                      if (block.kind === "image") {
+                        return (
+                          <img
+                            key={block.id}
+                            src={block.url}
+                            alt="Imagem do e-mail"
+                            className="w-full max-h-48 rounded-lg object-cover"
+                          />
+                        );
+                      }
+                      const value =
+                        block.kind === "main" ? emailMainText : block.text.trim();
+                      return value ? (
+                        <p key={block.id} className="whitespace-pre-wrap leading-relaxed">
+                          {value}
+                        </p>
+                      ) : null;
+                    })}
                   </div>
                   <div className="pt-4 mt-6 border-t border-zinc-200 text-[11px] text-zinc-500">
                     Para deixar de receber estes e-mails, confirme o

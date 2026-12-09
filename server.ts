@@ -12,6 +12,7 @@ import {
   readCampaignImage,
   readBirthdayImage,
   buildEmailHtml,
+  buildBlocksEmail,
 } from "./templateImages";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
@@ -392,11 +393,12 @@ async function sendEmail(
         ],
       }
     : {};
+  const blocksRich = buildBlocksEmail(__dirname, campaign, unsubscribeUrl);
   return transporter.sendMail({
     from: EMAIL_FROM || SMTP_USER,
     to,
     subject,
-    ...rich,
+    ...(blocksRich ?? rich),
     text: `${plainBody}\n\nPara deixar de receber estes e-mails, confirme o cancelamento aqui:\n${unsubscribeUrl}`,
     headers: {
       "List-Unsubscribe": `<${unsubscribeUrl}>`,
@@ -1233,6 +1235,64 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
       saveCampaignImage(__dirname, campaign.id, image);
       removePendingImage(__dirname, imageId);
       Object.assign(campaign, { emailLayout: layout, emailTextAfter: textAfter });
+    }
+  }
+  if (channel === "email") {
+    const blocksInput = (req.body as { emailBlocks?: unknown } | undefined)?.emailBlocks;
+    if (Array.isArray(blocksInput) && blocksInput.length > 0) {
+      if (blocksInput.length > 20) {
+        res.status(400).json({ error: "O e-mail tem demasiados blocos (máximo 20)." });
+        return;
+      }
+      const stored: Array<
+        { type: "text"; text: string } | { type: "image"; key: string }
+      > = [];
+      const images: NonNullable<ReturnType<typeof readPendingImage>>[] = [];
+      const pendingIds: string[] = [];
+      let totalBytes = 0;
+      for (const raw of blocksInput) {
+        const block = (raw && typeof raw === "object" ? raw : {}) as {
+          type?: unknown;
+          text?: unknown;
+          imageId?: unknown;
+        };
+        if (block.type === "text") {
+          const value =
+            typeof block.text === "string" ? block.text.trim().slice(0, 2000) : "";
+          if (value) stored.push({ type: "text", text: value });
+        } else if (block.type === "image" && typeof block.imageId === "string") {
+          if (images.length >= 6) {
+            res.status(400).json({ error: "O e-mail pode ter no máximo 6 imagens." });
+            return;
+          }
+          const image = readPendingImage(__dirname, block.imageId);
+          if (!image) {
+            res.status(400).json({
+              error: "Uma imagem expirou ou é inválida. Escolha as imagens outra vez.",
+            });
+            return;
+          }
+          if (image.buffer.length > 2 * 1024 * 1024) {
+            res.status(400).json({ error: "Cada imagem do e-mail pode ter no máximo 2 MB." });
+            return;
+          }
+          totalBytes += image.buffer.length;
+          stored.push({ type: "image", key: `i${images.length}` });
+          images.push(image);
+          pendingIds.push(block.imageId);
+        }
+      }
+      if (totalBytes > 4 * 1024 * 1024) {
+        res.status(400).json({
+          error: "As imagens do e-mail podem ter no máximo 4 MB no total.",
+        });
+        return;
+      }
+      images.forEach((image, i) =>
+        saveCampaignImage(__dirname, `${campaign.id}-i${i}`, image)
+      );
+      pendingIds.forEach((id) => removePendingImage(__dirname, id));
+      Object.assign(campaign, { emailBlocks: stored });
     }
   }
   db.campaigns.push(campaign);

@@ -8,7 +8,6 @@ import {
   textsAreEqual,
 } from "../lib/templateSimilarity";
 import type { TemplateItem } from "../types/templates";
-import { AttachTemplateImage } from "./AttachTemplateImage";
 
 interface TemplateManagerProps {
   token: string;
@@ -276,13 +275,6 @@ export function TemplateManager({
             </option>
           ))}
         </select>
-        {selected && selected.headerFormat === "IMAGE" && !selected.hasImage && (
-          <AttachTemplateImage
-            templateName={selected.name}
-            token={token}
-            onUnauthorized={() => unauthorizedRef.current()}
-          />
-        )}
         {selected && selected.headerFormat === "IMAGE" && !selected.hasImage && (
           <div className="mt-2 space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3">
             <p className="text-xs text-amber-900 leading-relaxed">

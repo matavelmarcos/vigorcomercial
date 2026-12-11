@@ -53,6 +53,7 @@ export function TemplateManager({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [label, setLabel] = useState("");
+  const [attaching, setAttaching] = useState(false);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
 
@@ -108,6 +109,48 @@ export function TemplateManager({
     Boolean(selected) &&
     Boolean(draft.trim()) &&
     !textsAreEqual(draft, selected ? selected.body : "");
+
+  async function attachImage(file: File) {
+    if (!selected) return;
+    setAttaching(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const upload = await fetch("/api/template-images/pending", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type },
+        body: file,
+      });
+      if (upload.status === 401) unauthorizedRef.current();
+      const uploaded = (await upload.json().catch(() => null)) as {
+        imageId?: string;
+        error?: string;
+      } | null;
+      if (!upload.ok || !uploaded?.imageId) {
+        throw new Error(uploaded?.error || "Não foi possível enviar a imagem.");
+      }
+      await apiRequest(`/api/templates/${encodeURIComponent(selected.name)}/image`, {
+        method: "POST",
+        body: { imageId: uploaded.imageId },
+        token,
+        onUnauthorized: () => unauthorizedRef.current(),
+      });
+      const data = await apiRequest<TemplateItem[]>("/api/templates", {
+        token,
+        onUnauthorized: () => unauthorizedRef.current(),
+      });
+      setTemplates(data);
+      const updated = data.find((t) => keyOf(t) === keyOf(selected));
+      if (updated) onSelect(updated);
+      setNotice("Imagem guardada. Já pode usar este modelo.");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Não foi possível guardar a imagem."
+      );
+    } finally {
+      setAttaching(false);
+    }
+  }
 
   async function handleSubmitDraft() {
     setSubmitting(true);
@@ -241,10 +284,37 @@ export function TemplateManager({
           />
         )}
         {selected && selected.headerFormat === "IMAGE" && !selected.hasImage && (
-          <p className="mt-1.5 text-xs text-red-700 leading-relaxed">
-            Este modelo tem imagem, mas a imagem não está guardada neste servidor.
-            O envio vai falhar. Crie o modelo outra vez com a imagem.
-          </p>
+          <div className="mt-2 space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3">
+            <p className="text-xs text-amber-900 leading-relaxed">
+              Este modelo tem imagem, mas a imagem ainda não está guardada neste
+              servidor. Escolha a imagem (a mesma do modelo) para o poder enviar. O
+              modelo continua aprovado; a Meta não o analisa outra vez.
+            </p>
+            <label className="min-h-[40px] inline-flex cursor-pointer items-center gap-2 rounded-lg border border-amber-400 bg-white px-3 py-2 text-xs font-semibold text-zinc-900 hover:bg-amber-100">
+              <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{attaching ? "A guardar..." : "Anexar imagem a este modelo"}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png"
+                className="sr-only"
+                disabled={attaching}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  if (file.type !== "image/jpeg" && file.type !== "image/png") {
+                    setError("A imagem tem de ser JPEG ou PNG.");
+                    return;
+                  }
+                  if (file.size > 5 * 1024 * 1024) {
+                    setError("A imagem é demasiado grande (máximo 5 MB).");
+                    return;
+                  }
+                  void attachImage(file);
+                }}
+              />
+            </label>
+          </div>
         )}
         {textDiffersFromSelected && (
           <p className="mt-1.5 text-xs text-amber-800 leading-relaxed">

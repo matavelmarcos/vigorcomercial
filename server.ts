@@ -950,6 +950,39 @@ app.post("/api/templates", async (req: Request, res: Response) => {
   }
 });
 
+// Anexa a imagem a um modelo criado na Meta. O modelo já está aprovado; a imagem só segue em cada envio.
+app.post("/api/templates/:name/image", async (req: Request, res: Response) => {
+  const name = String(req.params.name);
+  const body = (req.body || {}) as { imageId?: unknown };
+  const imageId = typeof body.imageId === "string" ? body.imageId : "";
+  if (!/^[a-z0-9_]{1,200}$/.test(name) || !imageId) {
+    res.status(400).json({ error: "Pedido inválido." });
+    return;
+  }
+  try {
+    const templates = await refreshTemplateCache();
+    const found = templates.find((t) => t.name === name);
+    if (!found || found.headerFormat !== "IMAGE") {
+      res.status(400).json({ error: "Este modelo não tem imagem no cabeçalho." });
+      return;
+    }
+    const image = readPendingImage(__dirname, imageId);
+    if (!image) {
+      res.status(400).json({
+        error: "A imagem expirou ou é inválida. Escolha a imagem outra vez.",
+      });
+      return;
+    }
+    saveTemplateImage(__dirname, name, image);
+    removePendingImage(__dirname, imageId);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : "Não foi possível guardar a imagem.",
+    });
+  }
+});
+
 // Antes de criar uma campanha WhatsApp, confirma que o modelo está aprovado.
 // Usa a cópia local se foi confirmada há pouco tempo; senão pergunta à Meta.
 async function validateWhatsAppTemplate(

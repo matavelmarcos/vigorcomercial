@@ -211,7 +211,7 @@ export type Channel = "whatsapp" | "sms" | "email";
 	  Mon: [8 * 60, 19 * 60],
 	  Tue: [8 * 60, 19 * 60],
 	  Wed: [8 * 60, 19 * 60],
-	  Thu: [8 * 60, 19 * 60],
+	  Thu: [7 * 60, 19 * 60],
 	  Fri: [8 * 60, 19 * 60],
 	  Sat: [8 * 60, 19 * 60], // sábado 08:00 às 19:00
 	  Sun: [0, 0], // domingo fechado (para abrir, ex.: [9 * 60, 13 * 60])

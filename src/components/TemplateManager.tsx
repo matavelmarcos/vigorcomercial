@@ -8,6 +8,7 @@ import {
   textsAreEqual,
 } from "../lib/templateSimilarity";
 import type { TemplateItem } from "../types/templates";
+import { AttachTemplateImage } from "./AttachTemplateImage";
 
 interface TemplateManagerProps {
   token: string;
@@ -232,6 +233,13 @@ export function TemplateManager({
             </option>
           ))}
         </select>
+        {selected && selected.headerFormat === "IMAGE" && !selected.hasImage && (
+          <AttachTemplateImage
+            templateName={selected.name}
+            token={token}
+            onUnauthorized={() => unauthorizedRef.current()}
+          />
+        )}
         {selected && selected.headerFormat === "IMAGE" && !selected.hasImage && (
           <p className="mt-1.5 text-xs text-red-700 leading-relaxed">
             Este modelo tem imagem, mas a imagem não está guardada neste servidor.

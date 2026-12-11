@@ -43,10 +43,29 @@ interface SaveReport {
   problems: Array<ServerProblem & { sheetRow: number }>;
 }
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
+}
+
+function downloadProblems(report: SaveReport) {
+  const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+  const lines = [
+    ["Linha", "Dados", "Motivo"].map(esc).join(";"),
+    ...report.problems.map((p) => [p.sheetRow, p.value, p.reason].map(esc).join(";")),
+  ];
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `erros-${report.name.replace(/[^\w-]+/g, "_")}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function ListsView({ token, onUnauthorized }: ListsViewProps) {
@@ -294,6 +313,13 @@ export function ListsView({ token, onUnauthorized }: ListsViewProps) {
                 <p className="font-medium text-amber-900">
                   {report.problemsCount} linha(s) não guardada(s):
                 </p>
+                <button
+                  type="button"
+                  onClick={() => downloadProblems(report)}
+                  className="mt-2 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
+                >
+                  Descarregar erros (CSV)
+                </button>
                 <ul className="mt-1 list-disc space-y-0.5 pl-5 text-amber-900">
                   {report.problems.map((p) => (
                     <li key={`${p.row}-${p.value}`}>

@@ -193,6 +193,37 @@ export function registerTemplateImageRoutes(app: Express, deps: { dir: string })
       res.status(404).json({ error: "Imagem não encontrada." });
     }
   });
+
+  // Liga uma imagem a um modelo que já existe na Meta (por exemplo criado no site da Meta).
+  app.post("/api/template-images/attach", (req: Request, res: Response) => {
+    const body = (req.body || {}) as { name?: unknown; imageId?: unknown };
+    const name = typeof body.name === "string" ? body.name : "";
+    const imageId = typeof body.imageId === "string" ? body.imageId : "";
+    if (!NAME_PATTERN.test(name)) {
+      res.status(400).json({ error: "Nome de modelo inválido." });
+      return;
+    }
+    const image = readPendingImage(deps.dir, imageId);
+    if (!image) {
+      res.status(400).json({ error: "A imagem expirou ou não é válida. Escolha-a outra vez." });
+      return;
+    }
+    try {
+      const previous = readIndex(deps.dir)[name];
+      saveTemplateImage(deps.dir, name, image);
+      removePendingImage(deps.dir, imageId);
+      if (previous && path.basename(previous.file) !== `${name}.${image.ext}`) {
+        try {
+          fs.unlinkSync(path.join(imagesDir(deps.dir), path.basename(previous.file)));
+        } catch {
+          // O ficheiro antigo já não existia.
+        }
+      }
+      res.status(201).json({ message: "Imagem guardada para o modelo." });
+    } catch {
+      res.status(500).json({ error: "Não foi possível guardar a imagem." });
+    }
+  });
 }
 
 // ---------- Imagens de campanhas de e-mail ----------

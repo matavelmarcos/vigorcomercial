@@ -666,7 +666,7 @@ app.use("/api", (req: Request, res: Response, next: NextFunction) => {
   res.set("Cache-Control", "no-store");
   next();
 });
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "20mb" }));
 
 function extractAuthenticatedUser(req: Request, db: DatabaseSchema): string | null {
   const authorization = req.headers.authorization || "";
@@ -1026,8 +1026,8 @@ app.post("/api/opt-outs", (req: Request, res: Response) => {
     res.status(400).json({ error: "Adicione pelo menos um contacto." });
     return;
   }
-  if (recipients.length > 5000) {
-    res.status(400).json({ error: "Máximo de 5000 contactos por pedido." });
+  if (recipients.length > 50000) {
+    res.status(400).json({ error: "Máximo de 50000 contactos por pedido." });
     return;
   }
 
@@ -1117,8 +1117,8 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
     res.status(400).json({ error: "Adicione pelo menos um destinatário." });
     return;
   }
-  if (recipients.length > 5000) {
-    res.status(400).json({ error: "Máximo de 5000 destinatários por campanha." });
+  if (recipients.length > 50000) {
+    res.status(400).json({ error: "Máximo de 50000 destinatários por campanha." });
     return;
   }
   const cleanRaw = recipients

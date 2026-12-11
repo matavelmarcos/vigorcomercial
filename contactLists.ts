@@ -42,8 +42,18 @@ export interface CleanResult {
   duplicates: number;
 }
 
+function fixEmail(value: string): string {
+  const v = value.trim();
+  const at = v.indexOf("@");
+  if (at < 1) return v;
+  const local = v.slice(0, at);
+  let domain = v.slice(at + 1).replace(/,/g, ".");
+  if (/^(gmail|hotmail|yahoo|outlook|live|icloud)$/.test(domain)) domain += ".com";
+  return `${local}@${domain}`;
+}
+
 export const MAX_LISTS = 200;
-export const MAX_CONTACTS = 5000;
+export const MAX_CONTACTS = 50000;
 const MAX_LIST_NAME = 80;
 const MAX_CONTACT_NAME = 100;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -87,7 +97,7 @@ export function cleanContacts(raw: unknown, toE164: ToE164): CleanResult {
     const source = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
     const name = asText(source.name, MAX_CONTACT_NAME);
     const phoneRaw = asText(source.phone, 40);
-    const emailRaw = asText(source.email, 200).toLowerCase();
+    const emailRaw = fixEmail(asText(source.email, 200).toLowerCase());
     const birthdayRaw = asText(source.birthday, 20);
     const shown = [name, phoneRaw, emailRaw].filter(Boolean).join(" | ") || "(linha vazia)";
 
@@ -264,7 +274,7 @@ export function registerContactRoutes(
         list: summarize(list),
         duplicates: cleaned.duplicates,
         problemsCount: cleaned.problems.length,
-        problems: cleaned.problems.slice(0, 50),
+        problems: cleaned.problems.slice(0, 5000),
       });
     } catch {
       res.status(500).json({ error: "Não foi possível guardar a lista de contactos." });

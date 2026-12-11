@@ -1066,9 +1066,9 @@ export function CampaignComposer({
 
           {listNotice && <p className="text-xs font-medium text-emerald-700">{listNotice}</p>}
 
-          {parsedRecipients.length > 5000 && (
+          {parsedRecipients.length > 50000 && (
             <p className="text-xs font-medium text-red-700">
-              O máximo é 5000 contactos por campanha.
+              O máximo é 50000 contactos por campanha.
             </p>
           )}
 

@@ -33,6 +33,9 @@ const STATUS_CLASSES: Record<string, string> = {
   REJECTED: "text-red-700",
 };
 
+const META_TEMPLATES_URL =
+  "https://business.facebook.com/latest/whatsapp_manager/message_templates";
+
 function keyOf(template: TemplateItem): string {
   return `${template.name}|${template.language}`;
 }
@@ -489,13 +492,23 @@ export function TemplateManager({
                   {t.body.length > 48 ? "…" : ""}
                 </div>
               </div>
-              <span
-                className={`shrink-0 font-medium ${
-                  STATUS_CLASSES[t.status] || "text-zinc-600"
-                }`}
-              >
-                {STATUS_LABELS[t.status] || t.status}
-              </span>
+              <div className="shrink-0 flex items-center gap-2">
+                <span
+                  className={`font-medium ${STATUS_CLASSES[t.status] || "text-zinc-600"}`}
+                >
+                  {STATUS_LABELS[t.status] || t.status}
+                </span>
+                <a
+                  href={META_TEMPLATES_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`Abrir na Meta: ${t.name}`}
+                  aria-label={`Abrir ${t.label} na Meta`}
+                  className="p-1.5 rounded-md text-zinc-500 hover:text-[#B8892E] hover:bg-zinc-100"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+              </div>
             </div>
           ))}
         </div>

@@ -285,7 +285,8 @@ function createEmailOptOutUrl(db: DatabaseSchema, address: string): string {
 async function sendWhatsApp(
   to: string,
   templateName: string,
-  language: string
+  language: string,
+  params?: CampaignRecord["templateParams"]
 ): Promise<unknown> {
   // Se o modelo tem uma imagem guardada neste servidor, ela segue no cabeçalho.
   const headerImageId = await getHeaderImageId(__dirname, templateName);
@@ -303,7 +304,11 @@ async function sendWhatsApp(
     normalizePhone(to).replace("+", ""),
     templateName,
     language,
-    headerImageId ? { headerImageId } : {}
+    {
+      ...(headerImageId ? { headerImageId } : {}),
+      bodyParams: params?.body,
+      urlButtons: params?.buttons,
+    }
   );
 }
 
@@ -319,12 +324,15 @@ async function refreshTemplateCache(): Promise<TemplateInfo[]> {
 // Junta o nome amigável a cada modelo (ou um nome gerado a partir do nome interno).
 function withLabels(
   templates: TemplateInfo[]
-): Array<TemplateInfo & { label: string; hasImage: boolean }> {
+): Array<TemplateInfo & { label: string; hasImage: boolean; metaUrl: string }> {
   const labels = readDb().templateLabels || {};
   return templates.map((t) => ({
     ...t,
     label: labels[t.name] || prettifyTemplateName(t.name),
     hasImage: hasTemplateImage(__dirname, t.name),
+    metaUrl:
+      "https://business.facebook.com/latest/whatsapp_manager/message_templates?asset_id=" +
+      encodeURIComponent(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || ""),
   }));
 }
 
@@ -419,7 +427,8 @@ async function deliver(
     return sendWhatsApp(
       recipientAddress,
       campaign.templateName,
-      campaign.templateLang
+      campaign.templateLang,
+      campaign.templateParams
     );
   }
   if (campaign.channel === "sms") {
@@ -1335,6 +1344,40 @@ app.post("/api/campaigns", validateWhatsAppTemplate, (req: Request, res: Respons
       );
       pendingIds.forEach((id) => removePendingImage(__dirname, id));
       Object.assign(campaign, { emailBlocks: stored });
+    }
+  }
+  if (channel === "whatsapp") {
+    const tpl = (db.templates || []).find(
+      (t) => t.name === campaign.templateName && t.language === campaign.templateLang
+    );
+    const raw = (req.body || {}) as {
+      templateParams?: { body?: unknown; buttons?: unknown };
+    };
+    const input: { body?: unknown; buttons?: unknown } = raw.templateParams || {};
+    const clean = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
+    const bodyVals = Array.isArray(input.body) ? input.body.map(clean) : [];
+    const btnVals = (
+      input.buttons && typeof input.buttons === "object" ? input.buttons : {}
+    ) as Record<string, unknown>;
+    const names = tpl?.bodyVariables || [];
+    const urlBtns = (tpl?.buttons || [])
+      .map((b, index) => ({ b, index }))
+      .filter((x) => x.b.urlVariable);
+    if (
+      names.some((_, i) => !bodyVals[i]) ||
+      urlBtns.some((x) => !clean(btnVals[x.index]))
+    ) {
+      res.status(400).json({ error: "Preencha todas as variáveis do modelo." });
+      return;
+    }
+    if (names.length || urlBtns.length) {
+      campaign.templateParams = {
+        body: names.map((name, i) => ({ name, value: bodyVals[i] })),
+        buttons: urlBtns.map((x) => ({
+          index: x.index,
+          value: clean(btnVals[x.index]),
+        })),
+      };
     }
   }
   db.campaigns.push(campaign);

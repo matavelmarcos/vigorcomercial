@@ -231,7 +231,7 @@ export function TemplateManager({
       </p>
 
       <a
-        href="https://business.facebook.com/latest/whatsapp_manager/message_templates"
+        href={templates[0]?.metaUrl || META_TEMPLATES_URL}
         target="_blank"
         rel="noopener noreferrer"
         className="w-full min-h-[52px] inline-flex items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-[#C89B3C] via-[#B8892E] to-[#A47620] px-5 py-3 text-sm font-semibold text-white shadow-xs hover:brightness-95"
@@ -499,7 +499,7 @@ export function TemplateManager({
                   {STATUS_LABELS[t.status] || t.status}
                 </span>
                 <a
-                  href={META_TEMPLATES_URL}
+                  href={t.metaUrl || META_TEMPLATES_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   title={`Abrir na Meta: ${t.name}`}

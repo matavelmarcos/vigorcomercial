@@ -7,4 +7,5 @@ export interface TemplateItem {
   label: string;
   headerFormat?: string | null;
   hasImage?: boolean;
+  metaUrl?: string;
 }

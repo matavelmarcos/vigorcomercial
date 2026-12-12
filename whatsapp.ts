@@ -9,6 +9,8 @@ export interface TemplateInfo {
   body: string;
   // "IMAGE" se o modelo tem uma imagem no topo; null se não tem cabeçalho.
   headerFormat?: string | null;
+  bodyVariables?: string[];
+  buttons?: Array<{ type: string; text: string; urlVariable?: boolean }>;
 }
 
 type GraphError = {
@@ -38,13 +40,7 @@ function accountConfig(): { token: string; accountId: string } {
 // Lista os modelos da conta, com o estado de aprovação.
 export async function listTemplates(): Promise<TemplateInfo[]> {
   const { token, accountId } = accountConfig();
-  const response = await fetch(
-    graphUrl(
-      `${accountId}/message_templates?fields=name,status,language,category,components&limit=100`
-    ),
-    { headers: { Authorization: `Bearer ${token}` } }
-  );
-  const data = (await response.json()) as GraphError & {
+  type TemplatePage = GraphError & {
     data?: Array<{
       name: string;
       status: string;
@@ -52,20 +48,36 @@ export async function listTemplates(): Promise<TemplateInfo[]> {
       category: string;
       components?: Array<{ type: string; text?: string; format?: string }>;
     }>;
+    paging?: { next?: string };
   };
-  if (!response.ok) {
-    throw new Error(errorText(data, "Não foi possível listar os modelos."));
+  const all: TemplateInfo[] = [];
+  let url: string | undefined = graphUrl(
+    `${accountId}/message_templates?fields=name,status,language,category,components&limit=100`
+  );
+  // Segue as páginas seguintes (no máximo 20 páginas de 100 modelos).
+  for (let page = 0; url && page < 20; page++) {
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = (await response.json()) as TemplatePage;
+    if (!response.ok) {
+      throw new Error(errorText(data, "Não foi possível listar os modelos."));
+    }
+    for (const t of data.data || []) {
+      all.push({
+        name: t.name,
+        status: t.status,
+        language: t.language,
+        category: t.category,
+        body: t.components?.find((c) => c.type === "BODY")?.text || "",
+        headerFormat:
+          t.components?.find((c) => c.type === "HEADER")?.format?.toUpperCase() || null,
+      });
+    }
+    const next = data.paging?.next;
+    url = next && next.startsWith("https://graph.facebook.com/") ? next : undefined;
   }
-  return (data.data || []).map((t) => ({
-    name: t.name,
-    status: t.status,
-    language: t.language,
-    category: t.category,
-    body: t.components?.find((c) => c.type === "BODY")?.text || "",
-    headerFormat:
-      t.components?.find((c) => c.type === "HEADER")?.format?.toUpperCase() ||
-      null,
-  }));
+  return all;
 }
 
 // Envia à Meta uma imagem de exemplo para a revisão de um modelo com imagem.
@@ -99,7 +111,7 @@ export async function uploadTemplateSample(
   const uploadResponse = await fetch(graphUrl(session.id), {
     method: "POST",
     headers: { Authorization: `OAuth ${token}`, file_offset: "0" },
-    body: data,
+    body: new Uint8Array(data),
   });
   const upload = (await uploadResponse.json()) as GraphError & { h?: string };
   if (!uploadResponse.ok || !upload.h) {
@@ -154,7 +166,7 @@ export async function uploadMedia(
   }
   const form = new FormData();
   form.append("messaging_product", "whatsapp");
-  form.append("file", new Blob([data], { type: mimeType }), fileName);
+  form.append("file", new Blob([new Uint8Array(data)], { type: mimeType }), fileName);
   const response = await fetch(graphUrl(`${WHATSAPP_PHONE_NUMBER_ID}/media`), {
     method: "POST",
     headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` },
@@ -173,7 +185,11 @@ export async function sendTemplateMessage(
   to: string,
   templateName: string,
   language: string,
-  options: { headerImageId?: string } = {}
+  options: {
+    headerImageId?: string;
+    bodyParams?: Array<{ name: string; value: string }>;
+    urlButtons?: Array<{ index: number; value: string }>;
+  } = {}
 ): Promise<unknown> {
   const { WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID } = process.env;
   if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_NUMBER_ID) {
@@ -183,14 +199,32 @@ export async function sendTemplateMessage(
     name: templateName,
     language: { code: language },
   };
+  const components: Array<Record<string, unknown>> = [];
   if (options.headerImageId) {
-    template.components = [
-      {
-        type: "header",
-        parameters: [{ type: "image", image: { id: options.headerImageId } }],
-      },
-    ];
+    components.push({
+      type: "header",
+      parameters: [{ type: "image", image: { id: options.headerImageId } }],
+    });
   }
+  if (options.bodyParams?.length) {
+    components.push({
+      type: "body",
+      parameters: options.bodyParams.map((p) => ({
+        type: "text",
+        text: p.value,
+        ...(/^\d+$/.test(p.name) ? {} : { parameter_name: p.name }),
+      })),
+    });
+  }
+  for (const b of options.urlButtons || []) {
+    components.push({
+      type: "button",
+      sub_type: "url",
+      index: String(b.index),
+      parameters: [{ type: "text", text: b.value }],
+    });
+  }
+  if (components.length) template.components = components;
   const response = await fetch(graphUrl(`${WHATSAPP_PHONE_NUMBER_ID}/messages`), {
     method: "POST",
     headers: {

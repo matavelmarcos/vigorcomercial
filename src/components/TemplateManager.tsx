@@ -91,6 +91,12 @@ export function TemplateManager({
   }, [load]);
 
   const approved = templates.filter((t) => t.status === "APPROVED");
+  const statusRank = (status: string) =>
+    status === "PENDING" ? 0 : status === "APPROVED" ? 1 : 2;
+  const sortedTemplates = [...templates].sort(
+    (a, b) => statusRank(a.status) - statusRank(b.status)
+  );
+  const pendingCount = templates.filter((t) => t.status === "PENDING").length;
   const selectedKey = selected ? keyOf(selected) : "";
 
   // Modelos com texto igual ou parecido ao que está na caixa de texto.
@@ -275,6 +281,10 @@ export function TemplateManager({
             </option>
           ))}
         </select>
+        <p className="mt-1.5 text-[11px] text-zinc-500 leading-relaxed">
+          {templates.length} modelo(s) na Meta: {approved.length} aprovado(s), {pendingCount} em
+          análise. Só os aprovados podem ser escolhidos aqui; a lista de baixo mostra todos.
+        </p>
         {selected && selected.headerFormat === "IMAGE" && !selected.hasImage && (
           <div className="mt-2 space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3">
             <p className="text-xs text-amber-900 leading-relaxed">
@@ -463,8 +473,8 @@ export function TemplateManager({
       </div>
 
       {templates.length > 0 && (
-        <div className="max-h-44 overflow-y-auto border border-zinc-200 rounded-lg divide-y divide-zinc-100">
-          {templates.map((t) => (
+        <div className="max-h-80 overflow-y-auto border border-zinc-200 rounded-lg divide-y divide-zinc-100">
+          {sortedTemplates.map((t) => (
             <div
               key={keyOf(t)}
               className="px-3 py-2 flex items-center justify-between gap-3 text-xs"

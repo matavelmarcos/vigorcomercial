@@ -8,6 +8,7 @@ import {
   saveTemplateImage,
   hasTemplateImage,
   getHeaderImageId,
+  getTemplateImageFile,
   saveCampaignImage,
   readCampaignImage,
   readBirthdayImage,
@@ -35,6 +36,10 @@ import {
   hasFreshApprovedTemplate,
   markTemplateStale,
   getHoursSummary,
+  getHoursTable,
+  getDefaultHoursTable,
+  parseHoursTable,
+  setBusinessHours,
 } from "./src/lib/messagingRules.ts";
 import type {
   Channel,
@@ -203,6 +208,8 @@ function readDb(): DatabaseSchema {
       optOutTokens,
       adminAuth: db.adminAuth,
       templates: Array.isArray(db.templates) ? db.templates : [],
+      templateNotify: normalizeTemplateNotify(db.templateNotify),
+      businessHours: parseHoursTable(db.businessHours) || undefined,
       templateLabels:
         db.templateLabels && typeof db.templateLabels === "object"
           ? db.templateLabels
@@ -289,8 +296,22 @@ async function sendWhatsApp(
   params?: CampaignRecord["templateParams"]
 ): Promise<unknown> {
   // Se o modelo tem uma imagem guardada neste servidor, ela segue no cabeçalho.
-  const headerImageId = await getHeaderImageId(__dirname, templateName);
-  if (!headerImageId) {
+  let headerImageId: string | undefined;
+  let headerImageLink: string | undefined;
+  try {
+    headerImageId = await getHeaderImageId(__dirname, templateName);
+  } catch (err) {
+    // A Meta recusou o envio da imagem: usamos uma ligação pública como alternativa.
+    headerImageLink = publicTemplateImageUrl(templateName) || undefined;
+    if (!headerImageLink) throw err;
+    console.error(
+      "Envio da imagem para a Meta falhou (" +
+        (err instanceof Error ? err.message : String(err)) +
+        "). A usar ligação pública: " +
+        headerImageLink
+    );
+  }
+  if (!headerImageId && !headerImageLink) {
     const known = (readDb().templates || []).find(
       (t) => t.name === templateName && t.language === language
     ) as unknown as { headerFormat?: string | null } | undefined;
@@ -306,14 +327,166 @@ async function sendWhatsApp(
     language,
     {
       ...(headerImageId ? { headerImageId } : {}),
+      ...(headerImageLink ? { headerImageLink } : {}),
       bodyParams: params?.body,
       urlButtons: params?.buttons,
     }
   );
 }
 
+type TemplateNotifySettings = NonNullable<DatabaseSchema["templateNotify"]>;
+
+function normalizeTemplateNotify(value: unknown): TemplateNotifySettings {
+  const v = (value && typeof value === "object" ? value : {}) as Partial<TemplateNotifySettings>;
+  const emails = Array.isArray(v.emails)
+    ? v.emails.filter((e): e is string => typeof e === "string")
+    : [];
+  const notified =
+    v.notified && typeof v.notified === "object" && !Array.isArray(v.notified)
+      ? v.notified
+      : undefined;
+  return { enabled: v.enabled === true, emails, notified };
+}
+
+function parseNotifyEmails(raw: unknown): { emails: string[]; invalid: string[] } {
+  const parts = Array.isArray(raw)
+    ? raw.map((x) => String(x))
+    : typeof raw === "string"
+      ? raw.split(/[\s,;]+/)
+      : [];
+  const emails: string[] = [];
+  const invalid: string[] = [];
+  for (const part of parts) {
+    const email = part.trim().toLowerCase();
+    if (!email) continue;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) invalid.push(part.trim());
+    else if (!emails.includes(email)) emails.push(email);
+  }
+  return { emails, invalid };
+}
+
+async function sendTemplateNotificationEmail(
+  to: string[],
+  changes: TemplateInfo[],
+  labels: Record<string, string>,
+  isTest: boolean = false
+): Promise<void> {
+  const { SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, EMAIL_FROM } =
+    process.env;
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+    throw new Error("Configure SMTP_HOST, SMTP_USER e SMTP_PASS.");
+  }
+  const transporter = nodemailer.createTransport({
+    host: SMTP_HOST,
+    port: Number(SMTP_PORT || 587),
+    secure: String(SMTP_SECURE).toLowerCase() === "true",
+    auth: { user: SMTP_USER, pass: SMTP_PASS },
+  });
+  const word = (status: string) => (status === "APPROVED" ? "aprovado" : "rejeitado");
+  const nameOf = (t: TemplateInfo) => labels[t.name] || prettifyTemplateName(t.name);
+  const only = changes.length === 1 ? changes[0] : undefined;
+  const subject =
+    (isTest ? "[Teste] " : "") +
+    (only
+      ? `Modelo do WhatsApp ${word(only.status)}: ${nameOf(only)}`
+      : `${changes.length} modelos do WhatsApp atualizados`);
+  const lines = changes.map(
+    (t) => `- ${nameOf(t)} (${t.name}, ${t.language}): ${word(t.status)}`
+  );
+  const link =
+    "https://business.facebook.com/latest/whatsapp_manager/message_templates?asset_id=" +
+    encodeURIComponent(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || "");
+  const text = [
+    isTest
+      ? "Este é um e-mail de teste. Os avisos estão a funcionar."
+      : "A Meta atualizou o estado de modelos do WhatsApp:",
+    "",
+    ...lines,
+    "",
+    "Ver no WhatsApp Manager:",
+    link,
+  ].join("\n");
+  await transporter.sendMail({
+    from: EMAIL_FROM || SMTP_USER,
+    to: to.join(", "),
+    subject,
+    text,
+  });
+}
+
+let templateNotifyBusy = false;
+
+// Compara o estado dos modelos com o último aviso e envia e-mail se algum foi aprovado/rejeitado.
+async function notifyTemplateChanges(templates: TemplateInfo[]): Promise<void> {
+  if (templateNotifyBusy || templates.length === 0) return;
+  templateNotifyBusy = true;
+  try {
+    const db = readDb();
+    const settings = normalizeTemplateNotify(db.templateNotify);
+    const decided = new Map<string, TemplateInfo>();
+    for (const t of templates) {
+      if (t.status === "APPROVED" || t.status === "REJECTED") {
+        decided.set(`${t.name}|${t.language}`, t);
+      }
+    }
+    const notified: Record<string, string> = { ...(settings.notified || {}) };
+    const changes: Array<[string, TemplateInfo]> = [];
+    for (const [key, t] of decided) {
+      if (notified[key] !== t.status) changes.push([key, t]);
+    }
+    const alreadySeeded = Boolean(settings.notified);
+    let handled = true;
+    if (alreadySeeded && settings.enabled && settings.emails.length > 0 && changes.length > 0) {
+      try {
+        await sendTemplateNotificationEmail(
+          settings.emails,
+          changes.map(([, t]) => t),
+          db.templateLabels || {}
+        );
+      } catch (err) {
+        handled = false;
+        console.error(
+          "Aviso por e-mail dos modelos falhou:",
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+    if (handled) {
+      for (const [key, t] of changes) notified[key] = t.status;
+    }
+    for (const key of Object.keys(notified)) {
+      if (!decided.has(key)) delete notified[key];
+    }
+    const fresh = readDb();
+    fresh.templateNotify = { ...normalizeTemplateNotify(fresh.templateNotify), notified };
+    writeDb(fresh);
+  } finally {
+    templateNotifyBusy = false;
+  }
+}
+
+async function checkTemplatesInBackground(): Promise<void> {
+  if (!process.env.WHATSAPP_BUSINESS_ACCOUNT_ID) return;
+  try {
+    await refreshTemplateCache();
+  } catch (err) {
+    console.error(
+      "Verificação automática dos modelos falhou:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
 // Pergunta à Meta pela lista de modelos e guarda a cópia local.
 async function refreshTemplateCache(): Promise<TemplateInfo[]> {
+  const templates = await refreshTemplateCacheCore();
+  void notifyTemplateChanges(templates).catch((err) =>
+    console.error("Aviso dos modelos falhou:", err instanceof Error ? err.message : err)
+  );
+  return templates;
+}
+
+async function refreshTemplateCacheCore(): Promise<TemplateInfo[]> {
   const templates = await listTemplates();
   const db = readDb();
   upsertTemplates(db, templates);
@@ -471,9 +644,23 @@ async function processQueue(): Promise<{ processed: boolean; reason?: string }> 
       return { processed: true };
     }
     try {
-      await deliver(campaign, recipient.address, db);
+      const result = (await deliver(campaign, recipient.address, db)) as
+        | { messages?: Array<{ message_status?: string }> }
+        | null
+        | undefined;
       recipient.sent = true;
-      appendLog(db, campaign.id, recipient.address, "enviado");
+      const held = result?.messages?.some(
+        (m) => m.message_status === "held_for_quality_assessment"
+      );
+      appendLog(
+        db,
+        campaign.id,
+        recipient.address,
+        "enviado",
+        held
+          ? "Aceite pela Meta, mas retida para avaliação de qualidade do modelo. Pode demorar a chegar."
+          : ""
+      );
     } catch (err) {
       recipient.failed = true;
       // Se um envio WhatsApp falhou, não confiamos mais neste modelo até a Meta confirmar de novo.
@@ -568,6 +755,27 @@ app.post(
       return;
     }
     const db = readDb();
+    try {
+      const raw = JSON.parse(req.body.toString("utf8")) as {
+        entry?: Array<{
+          changes?: Array<{ value?: { statuses?: Array<Record<string, unknown>> } }>;
+        }>;
+      };
+      for (const e of raw.entry || []) {
+        for (const c of e.changes || []) {
+          for (const st of c.value?.statuses || []) {
+            console.log(
+              "WhatsApp estado:",
+              st.status,
+              st.id,
+              st.errors ? JSON.stringify(st.errors) : ""
+            );
+          }
+        }
+      }
+    } catch {
+      // só para diagnóstico
+    }
     let changed = false;
     for (const entry of payload.entry || []) {
       for (const change of entry.changes || []) {
@@ -794,8 +1002,343 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction): void
   res.status(401).json({ error: "Autenticação necessária." });
 }
 
+// --- Área de manutenção (/maintenance): login próprio, separado do login do cliente ---
+const MAINT_TTL_MS = 2 * 60 * 60 * 1000;
+const MAINT_WINDOW_MS = 15 * 60 * 1000;
+const MAINT_MAX_FAILURES = 5;
+const maintRevoked = new Set<string>();
+const maintFailures = new Map<string, { count: number; first: number }>();
+const MAINT_AUDIT_FILE = path.join(__dirname, "maintenance-audit.log");
+
+function maintSecret(): string {
+  return getSessionSecret() + ":maintenance";
+}
+
+function maintClientIp(req: Request): string {
+  const forwarded = req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"];
+  const first = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  return (first ? String(first).split(",")[0].trim() : req.ip) || "unknown";
+}
+
+function maintAudit(user: string, event: string, req?: Request): void {
+  try {
+    const line = JSON.stringify({
+      at: new Date().toISOString(),
+      user,
+      event,
+      ip: req ? maintClientIp(req) : undefined,
+    });
+    fs.appendFileSync(MAINT_AUDIT_FILE, line + "\n");
+  } catch {
+    // o registo nunca deve impedir a manutenção
+  }
+}
+
+function createMaintToken(username: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: username,
+      scope: "maintenance",
+      exp: Date.now() + MAINT_TTL_MS,
+      jti: crypto.randomBytes(12).toString("hex"),
+    })
+  ).toString("base64url");
+  const sig = crypto.createHmac("sha256", maintSecret()).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function verifyMaintToken(token: string): string | null {
+  const parts = token.split(".");
+  if (parts.length !== 2 || maintRevoked.has(token)) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac("sha256", maintSecret()).update(payload).digest("base64url");
+  if (!safeEqual(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+      sub?: string;
+      scope?: string;
+      exp?: number;
+    };
+    if (
+      parsed.scope !== "maintenance" ||
+      !parsed.sub ||
+      typeof parsed.exp !== "number" ||
+      Date.now() > parsed.exp
+    ) {
+      return null;
+    }
+    return parsed.sub;
+  } catch {
+    return null;
+  }
+}
+
+function requireMaintAuth(req: Request, res: Response, next: NextFunction): void {
+  const authorization = req.headers.authorization || "";
+  const user = authorization.startsWith("Bearer ")
+    ? verifyMaintToken(authorization.slice(7).trim())
+    : null;
+  if (!user) {
+    res.status(401).json({ error: "Autenticação de manutenção necessária." });
+    return;
+  }
+  res.locals.maintUser = user;
+  next();
+}
+
+app.post("/maintenance-api/login", async (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  const maintUser = (process.env.MAINTENANCE_USER || "").trim();
+  const maintPass = process.env.MAINTENANCE_PASSWORD || "";
+  if (!maintUser || !maintPass) {
+    res.status(503).json({ error: "A área de manutenção não está configurada no servidor." });
+    return;
+  }
+  const ip = maintClientIp(req);
+  const now = Date.now();
+  const entry = maintFailures.get(ip);
+  const active = entry && now - entry.first < MAINT_WINDOW_MS ? entry : undefined;
+  if (active && active.count >= MAINT_MAX_FAILURES) {
+    res.status(429).json({ error: "Demasiadas tentativas. Aguarde 15 minutos." });
+    return;
+  }
+  const body = (req.body || {}) as { username?: unknown; password?: unknown };
+  const cleanUser = typeof body.username === "string" ? body.username.trim() : "";
+  const cleanPass = typeof body.password === "string" ? body.password : "";
+  const ok =
+    Boolean(cleanUser) &&
+    Boolean(cleanPass) &&
+    safeEqual(cleanUser, maintUser) &&
+    safeEqual(cleanPass, maintPass);
+  if (!ok) {
+    const fresh = active || { count: 0, first: now };
+    fresh.count += 1;
+    maintFailures.set(ip, fresh);
+    maintAudit(cleanUser || "?", "login_falhou", req);
+    await new Promise<void>((resolve) => setTimeout(resolve, 600));
+    res.status(401).json({ error: "Utilizador ou palavra-passe inválidos." });
+    return;
+  }
+  maintFailures.delete(ip);
+  maintAudit(maintUser, "login", req);
+  res.json({ token: createMaintToken(maintUser), user: maintUser });
+});
+
+app.post("/maintenance-api/logout", requireMaintAuth, (req: Request, res: Response) => {
+  const authorization = req.headers.authorization || "";
+  maintRevoked.add(authorization.slice(7).trim());
+  maintAudit(String(res.locals.maintUser || "?"), "logout", req);
+  res.json({ ok: true });
+});
+
+app.get("/maintenance-api/health", requireMaintAuth, (_req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  const db = readDb();
+  let dataFileBytes = 0;
+  try {
+    dataFileBytes = fs.statSync(DB_FILE).size;
+  } catch {
+    dataFileBytes = 0;
+  }
+  let disk: { totalBytes: number; freeBytes: number } | null = null;
+  try {
+    const fsx = fs as unknown as {
+      statfsSync?: (p: string) => { bsize: number; blocks: number; bavail: number };
+    };
+    if (typeof fsx.statfsSync === "function") {
+      const s = fsx.statfsSync(__dirname);
+      disk = { totalBytes: s.blocks * s.bsize, freeBytes: s.bavail * s.bsize };
+    }
+  } catch {
+    disk = null;
+  }
+  const backups: { count: number; latest: string | null } = { count: 0, latest: null };
+  try {
+    const dir = path.join(__dirname, "backups");
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => f.startsWith("data-") && f.endsWith(".json"));
+    backups.count = files.length;
+    const newest = files
+      .map((f) => fs.statSync(path.join(dir, f)).mtimeMs)
+      .sort((a, b) => b - a)[0];
+    backups.latest = newest ? new Date(newest).toISOString() : null;
+  } catch {
+    // sem pasta de cópias de segurança
+  }
+  const notify = normalizeTemplateNotify(db.templateNotify);
+  res.json({
+    now: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
+    memoryRssBytes: process.memoryUsage().rss,
+    nodeVersion: process.version,
+    mode:
+      process.env.NODE_ENV === "production" || process.argv.includes("--production")
+        ? "production"
+        : "development",
+    timeZone: TZ,
+    wabaId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || null,
+    apiVersion: process.env.WHATSAPP_API_VERSION || "v25.0",
+    publicBaseUrl: process.env.PUBLIC_BASE_URL || null,
+    data: {
+      fileBytes: dataFileBytes,
+      campaigns: db.campaigns.length,
+      pendingCampaigns: db.campaigns.filter((c) => c.status === "pending").length,
+      logs: db.logs.length,
+      optOuts: db.optOuts.length,
+    },
+    disk,
+    backups,
+    notify: { enabled: notify.enabled, emails: notify.emails.length },
+    providers: {
+      whatsapp: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
+      whatsappWebhook: Boolean(
+        process.env.WHATSAPP_APP_SECRET && process.env.WHATSAPP_VERIFY_TOKEN
+      ),
+      sms: Boolean(
+        process.env.TWILIO_ACCOUNT_SID &&
+          process.env.TWILIO_AUTH_TOKEN &&
+          process.env.TWILIO_FROM_NUMBER
+      ),
+      smsWebhook: Boolean(process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_WEBHOOK_URL),
+      email: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+      publicBaseUrl: Boolean(process.env.PUBLIC_BASE_URL),
+    },
+  });
+});
+
+// --- Horário de envio ---
+// Público: o ecrã de entrada também mostra o horário.
+app.get("/api/auth/hours", (_req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  res.json(getHoursTable());
+});
+
+app.get("/maintenance-api/hours", requireMaintAuth, (_req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ hours: getHoursTable(), custom: Boolean(readDb().businessHours) });
+});
+
+app.put("/maintenance-api/hours", requireMaintAuth, (req: Request, res: Response) => {
+  const body = (req.body || {}) as { hours?: unknown; reset?: unknown };
+  const who = String(res.locals.maintUser || "?");
+  const db = readDb();
+  if (body.reset === true) {
+    delete db.businessHours;
+    writeDb(db);
+    setBusinessHours(getDefaultHoursTable());
+    maintAudit(who, "horario_reposto", req);
+    res.json({ hours: getHoursTable(), custom: false });
+    return;
+  }
+  const table = parseHoursTable(body.hours);
+  if (!table) {
+    res.status(400).json({
+      error:
+        "Horário inválido. O fim tem de ser depois do início e pelo menos um dia tem de ficar aberto.",
+    });
+    return;
+  }
+  db.businessHours = table;
+  writeDb(db);
+  setBusinessHours(table);
+  maintAudit(who, "horario_alterado " + JSON.stringify(table), req);
+  res.json({ hours: getHoursTable(), custom: true });
+});
+
+// --- Imagem de modelo por ligação pública (a Meta vai buscá-la; protegida por assinatura) ---
+function templateImageSig(name: string): string {
+  return crypto
+    .createHmac("sha256", getSessionSecret() + ":media")
+    .update(name)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+function publicTemplateImageUrl(name: string): string | null {
+  const base = (process.env.PUBLIC_BASE_URL || "").replace(/\/+$/, "");
+  if (!base || !getTemplateImageFile(__dirname, name)) return null;
+  return `${base}/public-media/${name}/${templateImageSig(name)}`;
+}
+
+app.get("/public-media/:name/:sig", (req: Request, res: Response) => {
+  const name = String(req.params.name);
+  const sig = String(req.params.sig);
+  if (!/^[a-z0-9_]{1,200}$/.test(name) || !safeEqual(sig, templateImageSig(name))) {
+    res.sendStatus(404);
+    return;
+  }
+  const image = getTemplateImageFile(__dirname, name);
+  if (!image) {
+    res.sendStatus(404);
+    return;
+  }
+  res.set("Content-Type", image.mime);
+  res.set("Cache-Control", "public, max-age=3600");
+  res.sendFile(image.fullPath);
+});
+
 app.use("/api", requireAdminAuth);
 registerContactRoutes(app, { toE164, dir: __dirname });
+
+// --- Avisos por e-mail quando a Meta aprova ou rejeita um modelo ---
+app.get("/api/notifications", (_req: Request, res: Response) => {
+  const settings = normalizeTemplateNotify(readDb().templateNotify);
+  res.json({ enabled: settings.enabled, emails: settings.emails });
+});
+
+app.put("/api/notifications", (req: Request, res: Response) => {
+  const body = (req.body || {}) as { enabled?: unknown; emails?: unknown };
+  const enabled = body.enabled === true;
+  const { emails, invalid } = parseNotifyEmails(body.emails);
+  if (invalid.length > 0) {
+    res.status(400).json({ error: `E-mail inválido: ${invalid.join(", ")}` });
+    return;
+  }
+  if (emails.length > 10) {
+    res.status(400).json({ error: "Indique no máximo 10 e-mails." });
+    return;
+  }
+  if (enabled && emails.length === 0) {
+    res.status(400).json({ error: "Indique pelo menos um e-mail para ativar os avisos." });
+    return;
+  }
+  const db = readDb();
+  db.templateNotify = { ...normalizeTemplateNotify(db.templateNotify), enabled, emails };
+  writeDb(db);
+  res.json({ enabled, emails });
+});
+
+app.post("/api/notifications/test", async (_req: Request, res: Response) => {
+  const settings = normalizeTemplateNotify(readDb().templateNotify);
+  if (settings.emails.length === 0) {
+    res.status(400).json({ error: "Guarde primeiro pelo menos um e-mail." });
+    return;
+  }
+  try {
+    await sendTemplateNotificationEmail(
+      settings.emails,
+      [
+        {
+          name: "modelo_de_teste",
+          language: "pt_PT",
+          status: "APPROVED",
+          category: "MARKETING",
+          body: "",
+        },
+      ],
+      { modelo_de_teste: "Modelo de teste" },
+      true
+    );
+    res.json({ message: `E-mail de teste enviado para ${settings.emails.join(", ")}.` });
+  } catch (err) {
+    res.status(502).json({
+      error:
+        err instanceof Error ? err.message : "Não foi possível enviar o e-mail de teste.",
+    });
+  }
+});
 
 app.get("/api/status", (req: Request, res: Response) => {
   const db = readDb();
@@ -1470,6 +2013,8 @@ app.get("/api/logs", (_req: Request, res: Response) => {
 });
 
 async function startServer(): Promise<void> {
+  const savedHours = readDb().businessHours;
+  if (savedHours) setBusinessHours(savedHours);
   const birthdayDeps = { dir: __dirname, tz: TZ, readDb, writeDb, toE164 };
   registerBirthdayRoutes(app, birthdayDeps);
   registerTemplateImageRoutes(app, { dir: __dirname });
@@ -1478,6 +2023,14 @@ async function startServer(): Promise<void> {
     (process.env.NODE_ENV === "production" ||
       process.argv.includes("--production")) &&
     fs.existsSync(distDir);
+
+  // /maintenance usa a mesma aplicação (a página escolhe o ecrã pelo endereço).
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (req.method === "GET" && /^\/maintenance(\/|$)/.test(req.path)) {
+      req.url = "/index.html";
+    }
+    next();
+  });
 
   if (isProd) {
     app.use(express.static(distDir));
@@ -1497,6 +2050,13 @@ async function startServer(): Promise<void> {
   }, 30 * 1000);
 
   startBirthdayJob(birthdayDeps);
+
+  setTimeout(() => {
+    void checkTemplatesInBackground();
+  }, 30 * 1000);
+  setInterval(() => {
+    void checkTemplatesInBackground();
+  }, 5 * 60 * 1000);
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(

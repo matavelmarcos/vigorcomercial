@@ -111,3 +111,8 @@ export interface CreateOptOutResponse {
   added: number;
   alreadyOptedOut: number;
 }
+
+export interface NotificationSettings {
+  enabled: boolean;
+  emails: string[];
+}

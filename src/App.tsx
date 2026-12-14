@@ -52,7 +52,7 @@ const TAB_SUBTITLES: Record<WorkspaceTab, string> = {
   lists: "Importe folhas do Excel e guarde listas para as campanhas",
   birthdays: "Mensagens automáticas de parabéns aos clientes",
   logs: "Registos cronológicos de envios, falhas e exclusões",
-  config: "Horário comercial, integrações e webhooks",
+  config: "Avisos por e-mail",
 };
 
 const SCHEDULE = getBusinessSchedule();
@@ -417,7 +417,13 @@ export default function App() {
               onUnauthorized={handleUnauthorized}
             />
           )}
-          {activeTab === "config" && <ConfigurationView status={status} />}
+          {activeTab === "config" && (
+            <ConfigurationView
+              status={status}
+              token={token}
+              onUnauthorized={handleUnauthorized}
+            />
+          )}
         </main>
       </div>
     </div>

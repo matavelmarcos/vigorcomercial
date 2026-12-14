@@ -41,6 +41,7 @@ interface TemplateOption {
   status: string;
   label?: string;
   headerFormat?: string | null;
+  bodyVariables?: string[];
   hasImage?: boolean;
 }
 
@@ -236,7 +237,9 @@ export function BirthdaysView({ token, onUnauthorized }: BirthdaysViewProps) {
 
   if (loading) return <p className="text-sm text-zinc-600">A carregar...</p>;
 
-  const approvedTemplates = templates.filter((t) => t.status === "APPROVED");
+  const approvedTemplates = templates.filter(
+    (t) => t.status === "APPROVED" && !t.bodyVariables?.length
+  );
   const usableTemplates = approvedTemplates.filter(
     (t) => t.headerFormat !== "IMAGE" || t.hasImage
   );

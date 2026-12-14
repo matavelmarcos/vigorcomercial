@@ -116,6 +116,22 @@ export function saveTemplateImage(dir: string, name: string, image: ImageData): 
   writeIndex(dir, index);
 }
 
+// Caminho e tipo da imagem guardada de um modelo (para a servir por ligação pública).
+export function getTemplateImageFile(
+  dir: string,
+  name: string
+): { fullPath: string; mime: string } | null {
+  if (!NAME_PATTERN.test(name)) return null;
+  try {
+    const entry = readIndex(dir)[name];
+    if (!entry) return null;
+    const fullPath = path.join(imagesDir(dir), path.basename(entry.file));
+    return fs.existsSync(fullPath) ? { fullPath, mime: entry.mime } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function hasTemplateImage(dir: string, name: string): boolean {
   if (!NAME_PATTERN.test(name)) return false;
   try {

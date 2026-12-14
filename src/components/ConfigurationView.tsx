@@ -1,217 +1,183 @@
-import { useState } from "react";
-import { Copy, Check } from "lucide-react";
-import type { StatusResponse } from "../types/api";
+import { useEffect, useState } from "react";
+import type { NotificationSettings, StatusResponse } from "../types/api";
+import { apiRequest } from "../lib/apiClient";
 
 interface ConfigurationViewProps {
   status: StatusResponse | null;
+  token: string | null;
+  onUnauthorized: () => void;
 }
 
-export function ConfigurationView({ status }: ConfigurationViewProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+export function ConfigurationView({
+  status,
+  token,
+  onUnauthorized,
+}: ConfigurationViewProps) {
+  const [notifyEnabled, setNotifyEnabled] = useState(false);
+  const [notifyEmails, setNotifyEmails] = useState("");
+  const [notifyLoaded, setNotifyLoaded] = useState(false);
+  const [notifySaving, setNotifySaving] = useState(false);
+  const [notifyTesting, setNotifyTesting] = useState(false);
+  const [notifyMsg, setNotifyMsg] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
 
-  const origin =
-    typeof window !== "undefined"
-      ? window.location.origin
-      : "https://seu-dominio";
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    apiRequest<NotificationSettings>("/api/notifications", { token, onUnauthorized })
+      .then((data) => {
+        if (cancelled) return;
+        setNotifyEnabled(data.enabled);
+        setNotifyEmails(data.emails.join(", "));
+        setNotifyLoaded(true);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setNotifyMsg({
+          kind: "error",
+          text: err instanceof Error ? err.message : "Não foi possível carregar os avisos.",
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
 
-  const whatsappWebhook = `${origin}/webhooks/whatsapp`;
-  const twilioWebhook = `${origin}/webhooks/twilio/sms`;
-
-  async function copyValue(id: string, value: string) {
+  async function saveNotifications() {
+    setNotifySaving(true);
+    setNotifyMsg(null);
     try {
-      await navigator.clipboard.writeText(value);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 2000);
-    } catch {
-      // Clipboard blocked in some embedded contexts
+      const data = await apiRequest<NotificationSettings>("/api/notifications", {
+        method: "PUT",
+        body: { enabled: notifyEnabled, emails: notifyEmails },
+        token,
+        onUnauthorized,
+      });
+      setNotifyEnabled(data.enabled);
+      setNotifyEmails(data.emails.join(", "));
+      setNotifyMsg({ kind: "ok", text: "Guardado." });
+    } catch (err) {
+      setNotifyMsg({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Não foi possível guardar.",
+      });
+    } finally {
+      setNotifySaving(false);
     }
   }
 
-  const providers = [
-    {
-      name: "WhatsApp Cloud API (Meta)",
-      ready: status?.providers.whatsappConfigured ?? false,
-      detail:
-        "Requer WHATSAPP_TOKEN e WHATSAPP_PHONE_NUMBER_ID configurados nas variáveis de ambiente.",
-    },
-    {
-      name: "Webhook WhatsApp (Opt-out)",
-      ready: status?.providers.whatsappWebhookConfigured ?? false,
-      detail:
-        "Requer WHATSAPP_APP_SECRET e WHATSAPP_VERIFY_TOKEN para validar assinaturas da Meta.",
-    },
-    {
-      name: "SMS via Twilio",
-      ready: status?.providers.smsConfigured ?? false,
-      detail:
-        "Requer TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN e TWILIO_FROM_NUMBER.",
-    },
-    {
-      name: "Webhook Twilio SMS (Opt-out)",
-      ready: status?.providers.smsWebhookConfigured ?? false,
-      detail:
-        "Requer TWILIO_AUTH_TOKEN e TWILIO_WEBHOOK_URL exato para validação da assinatura.",
-    },
-    {
-      name: "E-mail via SMTP",
-      ready: status?.providers.emailConfigured ?? false,
-      detail: "Requer SMTP_HOST, SMTP_USER e SMTP_PASS.",
-    },
-    {
-      name: "Cancelamento One-Click (PUBLIC_BASE_URL)",
-      ready: status?.providers.publicBaseUrlConfigured ?? false,
-      detail:
-        "Obrigatório para envio de e-mail com ligação HTTPS de cancelamento.",
-    },
-  ];
+  async function testNotifications() {
+    setNotifyTesting(true);
+    setNotifyMsg(null);
+    try {
+      const data = await apiRequest<{ message: string }>("/api/notifications/test", {
+        method: "POST",
+        body: {},
+        token,
+        onUnauthorized,
+      });
+      setNotifyMsg({ kind: "ok", text: data.message });
+    } catch (err) {
+      setNotifyMsg({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Não foi possível enviar o teste.",
+      });
+    } finally {
+      setNotifyTesting(false);
+    }
+  }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-xl p-6 space-y-5">
-        <div className="border-b border-zinc-200 pb-4">
-          <h2 className="text-base font-semibold text-zinc-950">
-            Estado dos Fornecedores e Integrações
-          </h2>
-          <p className="text-sm text-zinc-500 mt-1">
-            As credenciais são lidas exclusivamente no servidor a partir das
-            variáveis de ambiente e nunca são expostas no navegador.
+    <div className="max-w-xl">
+      <div className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-zinc-950">Avisos por e-mail</h3>
+          <p className="text-xs text-zinc-500 mt-1">
+            Receba um e-mail quando a Meta aprovar ou rejeitar um modelo do WhatsApp.
           </p>
         </div>
 
-        <div className="divide-y divide-zinc-100">
-          {providers.map((provider) => (
-            <div
-              key={provider.name}
-              className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
-            >
-              <div>
-                <div className="text-sm font-medium text-zinc-900">
-                  {provider.name}
-                </div>
-                <div className="text-xs text-zinc-500 mt-0.5">
-                  {provider.detail}
-                </div>
-              </div>
-              <div
-                className={`text-xs font-medium whitespace-nowrap shrink-0 ${
-                  provider.ready ? "text-emerald-700" : "text-amber-700"
-                }`}
-              >
-                {provider.ready ? "Configurado" : "Por configurar"}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="lg:col-span-5 space-y-6">
-        <div className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
-          <h3 className="text-sm font-semibold text-zinc-950">
-            Horário Comercial Aplicado
-          </h3>
-          <dl className="divide-y divide-zinc-100 text-xs">
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-zinc-600">Segunda a sexta-feira</dt>
-              <dd className="font-mono text-zinc-900 tabular-nums">
-                {status?.hours.weekdays || "—"}
-              </dd>
-            </div>
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-zinc-600">Sábado</dt>
-              <dd className="font-mono text-zinc-900 tabular-nums">
-                {status?.hours.saturday || "—"}
-              </dd>
-            </div>
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-zinc-600">Domingo</dt>
-              <dd className="text-zinc-500">
-                {status?.hours.sunday || "Fechado"}
-              </dd>
-            </div>
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-zinc-600">Fuso horário (TIME_ZONE)</dt>
-              <dd className="font-mono text-zinc-900">
-                {status?.timeZone || "Africa/Maputo"}
-              </dd>
-            </div>
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-zinc-600">Contacto de referência</dt>
-              <dd className="font-mono text-zinc-900 tabular-nums">
-                {status?.whatsapp || "+351 913 678 209"}
-              </dd>
-            </div>
-          </dl>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-sm text-zinc-900">
+            Avisar quando um modelo for aprovado
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={notifyEnabled}
+            onClick={() => setNotifyEnabled((v) => !v)}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              notifyEnabled ? "bg-emerald-600" : "bg-zinc-300"
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                notifyEnabled ? "translate-x-5" : "translate-x-0.5"
+              }`}
+            />
+          </button>
         </div>
 
-        <div className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-950">
-              URLs de Webhook
-            </h3>
-            <p className="text-xs text-zinc-500 mt-1">
-              Configure estes endereços na Meta e na Twilio para registar
-              respostas de cancelamento automático.
-            </p>
-          </div>
-
-          <div className="space-y-3">
-            <div>
-              <div className="text-xs font-medium text-zinc-700 mb-1">
-                Meta WhatsApp Callback (GET / POST)
-              </div>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-800 truncate">
-                  {whatsappWebhook}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void copyValue("whatsapp", whatsappWebhook)}
-                  className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer shrink-0"
-                >
-                  {copiedId === "whatsapp" ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-700" />
-                      <span>Copiado</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>Copiar</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs font-medium text-zinc-700 mb-1">
-                Twilio SMS Incoming Webhook (POST)
-              </div>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-800 truncate">
-                  {twilioWebhook}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void copyValue("twilio", twilioWebhook)}
-                  className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer shrink-0"
-                >
-                  {copiedId === "twilio" ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-700" />
-                      <span>Copiado</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>Copiar</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
+        <div>
+          <label
+            htmlFor="notify-emails"
+            className="block text-xs font-semibold text-zinc-900 mb-1.5"
+          >
+            E-mail(s) para receber o aviso
+          </label>
+          <input
+            id="notify-emails"
+            type="text"
+            inputMode="email"
+            value={notifyEmails}
+            onChange={(e) => setNotifyEmails(e.target.value)}
+            placeholder="nome@empresa.com, outro@empresa.com"
+            className="w-full min-h-[40px] rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-[#B8892E] focus:outline-none"
+          />
+          <p className="mt-1 text-[11px] text-zinc-500">
+            Pode indicar vários e-mails, separados por vírgula.
+          </p>
         </div>
+
+        {status && !status.providers.emailConfigured && (
+          <p className="text-xs text-amber-700">
+            O envio de e-mail ainda não está configurado no servidor. Contacte o suporte.
+          </p>
+        )}
+
+        {notifyMsg && (
+          <p
+            className={`text-xs ${
+              notifyMsg.kind === "ok" ? "text-emerald-700" : "text-red-700"
+            }`}
+          >
+            {notifyMsg.text}
+          </p>
+        )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => void saveNotifications()}
+            disabled={notifySaving || !notifyLoaded}
+            className="min-h-[40px] rounded-lg bg-[#14243D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1A2E4D] disabled:opacity-60 cursor-pointer"
+          >
+            {notifySaving ? "A guardar..." : "Guardar"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void testNotifications()}
+            disabled={notifyTesting || !notifyLoaded}
+            className="min-h-[40px] rounded-lg border border-zinc-300 bg-white px-4 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 disabled:opacity-60 cursor-pointer"
+          >
+            {notifyTesting ? "A enviar..." : "Enviar e-mail de teste"}
+          </button>
+        </div>
+        <p className="text-[11px] text-zinc-500">
+          O teste usa os e-mails já guardados. Guarde primeiro.
+        </p>
       </div>
     </div>
   );

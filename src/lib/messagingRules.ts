@@ -23,6 +23,10 @@ export type Channel = "whatsapp" | "sms" | "email";
 	  // Só para WhatsApp: o modelo aprovado que esta campanha usa.
 	  templateName?: string;
 	  templateLang?: string;
+          templateParams?: {
+            body: Array<{ name: string; value: string }>;
+            buttons: Array<{ index: number; value: string }>;
+          };
 	}
 
 	export interface LogEntry {
@@ -63,6 +67,8 @@ export type Channel = "whatsapp" | "sms" | "email";
 	  category: string;
 	  body: string;
 	  checkedAt: string; // última vez que a Meta confirmou este estado (ISO)
+          bodyVariables?: string[];
+          buttons?: Array<{ type: string; text: string; urlVariable?: boolean }>;
 	}
 
 	export interface DatabaseSchema {
@@ -74,6 +80,14 @@ export type Channel = "whatsapp" | "sms" | "email";
 	  templates?: TemplateCacheEntry[];
 	  // Nome amigável de cada modelo criado na app (nome interno -> nome escolhido).
 	  templateLabels?: Record<string, string>;
+  // Horário de envio guardado pela manutenção (dia -> [início, fim] em minutos; null = fechado).
+  businessHours?: Record<string, [number, number] | null>;
+  // Avisos por e-mail quando um modelo é aprovado/rejeitado (definidos na aba Configuração).
+  templateNotify?: {
+    enabled: boolean;
+    emails: string[];
+    notified?: Record<string, string>;
+  };
 	}
 
 	export const OPT_OUT_KEYWORDS = [
@@ -211,13 +225,73 @@ export type Channel = "whatsapp" | "sms" | "email";
 	  Mon: [8 * 60, 19 * 60],
 	  Tue: [8 * 60, 19 * 60],
 	  Wed: [8 * 60, 19 * 60],
-	  Thu: [7 * 60, 19 * 60],
+	  Thu: [8 * 60, 19 * 60],
 	  Fri: [8 * 60, 19 * 60],
-	  Sat: [8 * 60, 19 * 60], // sábado 08:00 às 19:00
-	  Sun: [0, 0], // domingo fechado (para abrir, ex.: [9 * 60, 13 * 60])
+	  Sat: [8 * 60, 23 * 60], // sábado 08:00 às 19:00
+	  Sun: [4 * 60, 22 * 60], // domingo fechado (para abrir, ex.: [9 * 60, 13 * 60])
 	};
 
-	export function withinBusinessHours(
+	// Horário de origem (antes de qualquer alteração guardada pela manutenção).
+const HOURS_KEYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const DEFAULT_HOURS: Record<string, [number, number]> = JSON.parse(JSON.stringify(HOURS));
+
+export type HoursTable = Record<string, [number, number] | null>;
+
+export function getHoursTable(): HoursTable {
+  const out: HoursTable = {};
+  for (const key of HOURS_KEYS) {
+    const h = HOURS[key];
+    out[key] = h ? [h[0], h[1]] : null;
+  }
+  return out;
+}
+
+export function getDefaultHoursTable(): HoursTable {
+  const out: HoursTable = {};
+  for (const key of HOURS_KEYS) {
+    const h = DEFAULT_HOURS[key];
+    out[key] = h ? [h[0], h[1]] : null;
+  }
+  return out;
+}
+
+// Valida um horário vindo de fora. Devolve null se for inválido.
+export function parseHoursTable(value: unknown): HoursTable | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const input = value as Record<string, unknown>;
+  const out: HoursTable = {};
+  for (const key of HOURS_KEYS) {
+    const v = input[key];
+    if (v === null || v === undefined) {
+      out[key] = null;
+      continue;
+    }
+    if (!Array.isArray(v) || v.length !== 2) return null;
+    const s = v[0] as unknown;
+    const e = v[1] as unknown;
+    if (typeof s !== "number" || typeof e !== "number") return null;
+    if (!Number.isInteger(s) || !Number.isInteger(e)) return null;
+    if (s < 0 || e > 24 * 60 || s >= e) return null;
+    out[key] = [s, e];
+  }
+  if (!Object.values(out).some(Boolean)) return null;
+  return out;
+}
+
+// Aplica um horário em memória (usado pelo servidor e pelos ecrãs).
+export function setBusinessHours(value: unknown): boolean {
+  const table = parseHoursTable(value);
+  if (!table) return false;
+  for (const key of Object.keys(HOURS)) delete HOURS[key];
+  for (const key of Object.keys(table)) {
+    const h = table[key];
+    if (h) HOURS[key] = [h[0], h[1]];
+  }
+  return true;
+}
+
+
+        export function withinBusinessHours(
 	  date: Date = new Date(),
 	  timeZone: string = "Africa/Maputo"
 	): boolean {

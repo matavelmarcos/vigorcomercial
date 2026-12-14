@@ -169,6 +169,19 @@ export function CampaignComposer({
 
   const timeZone = status?.timeZone || "Africa/Maputo";
 
+  const [varValues, setVarValues] = useState<string[]>([]);
+  const [btnValues, setBtnValues] = useState<Record<number, string>>({});
+  const tplExtra = selectedTemplate as unknown as
+    | (TemplateItem & {
+        bodyVariables?: string[];
+        buttons?: Array<{ type: string; text: string; urlVariable?: boolean }>;
+      })
+    | null;
+  const bodyVars: string[] = tplExtra?.bodyVariables ?? [];
+  const urlButtons = (tplExtra?.buttons ?? [])
+    .map((b, index) => ({ b, index }))
+    .filter((x) => x.b.urlVariable);
+
   const approvedImageName =
     selectedTemplate && selectedTemplate.hasImage ? selectedTemplate.name : null;
   useEffect(() => {
@@ -515,6 +528,14 @@ export function CampaignComposer({
       }
       recipientsToSend = Array.from(new Set(fixed));
     }
+    if (
+      channel === "whatsapp" &&
+      (bodyVars.some((_, i) => !(varValues[i] ?? "").trim()) ||
+        urlButtons.some((x) => !(btnValues[x.index] ?? "").trim()))
+    ) {
+      setError("Preencha todas as variáveis do modelo.");
+      return;
+    }
     if (!consentConfirmed) {
       setError(
         "Confirme que todos os destinatários autorizaram comunicações por este canal."
@@ -535,6 +556,12 @@ export function CampaignComposer({
       if (channel === "whatsapp" && selectedTemplate) {
         payload.templateName = selectedTemplate.name;
         payload.templateLang = selectedTemplate.language;
+        if (bodyVars.length > 0 || urlButtons.length > 0) {
+          payload.templateParams = {
+            body: bodyVars.map((_, i) => varValues[i] ?? ""),
+            buttons: btnValues,
+          };
+        }
       }
       if (channel === "email") {
         payload.subject = subject.trim() || "Mensagem da Vigor Comercial Lda";
@@ -609,6 +636,12 @@ export function CampaignComposer({
       if (channel === "whatsapp" && selectedTemplate) {
         payload.templateName = selectedTemplate.name;
         payload.templateLang = selectedTemplate.language;
+        if (bodyVars.length > 0 || urlButtons.length > 0) {
+          payload.templateParams = {
+            body: bodyVars.map((_, i) => varValues[i] ?? ""),
+            buttons: btnValues,
+          };
+        }
       }
       if (channel === "email") {
         payload.subject = `[Teste] ${subject.trim() || "Mensagem da Vigor Comercial Lda"}`;
@@ -993,10 +1026,71 @@ export function CampaignComposer({
             showCreator={SHOW_TEMPLATE_EDITOR}
             onSelect={(template) => {
               setSelectedTemplate(template);
+              setVarValues([]);
+              setBtnValues({});
               if (template) setMessage(template.body);
             }}
           />
         )}
+
+        {channel === "whatsapp" &&
+          selectedTemplate &&
+          (bodyVars.length > 0 || urlButtons.length > 0) && (
+            <div className="rounded-xl border border-zinc-200 bg-white p-4 space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900">
+                  Variáveis do modelo
+                </h3>
+                <p className="mt-1 text-[11px] text-zinc-500 leading-relaxed">
+                  O mesmo valor é usado para todos os destinatários desta campanha.
+                </p>
+              </div>
+              {bodyVars.map((name, i) => (
+                <div key={`v-${name}`}>
+                  <label
+                    htmlFor={`tpl-var-${i}`}
+                    className="block text-xs font-semibold text-zinc-900 mb-1.5"
+                  >
+                    {`Texto da variável {{${name}}}`}
+                  </label>
+                  <input
+                    id={`tpl-var-${i}`}
+                    type="text"
+                    maxLength={200}
+                    value={varValues[i] ?? ""}
+                    onChange={(e) =>
+                      setVarValues((prev) => {
+                        const next = [...prev];
+                        next[i] = e.target.value;
+                        return next;
+                      })
+                    }
+                    className="w-full min-h-[40px] rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-[#B8892E] focus:outline-none"
+                  />
+                </div>
+              ))}
+              {urlButtons.map((x) => (
+                <div key={`b-${x.index}`}>
+                  <label
+                    htmlFor={`tpl-btn-${x.index}`}
+                    className="block text-xs font-semibold text-zinc-900 mb-1.5"
+                  >
+                    {`Parte final do link do botão "${x.b.text}"`}
+                  </label>
+                  <input
+                    id={`tpl-btn-${x.index}`}
+                    type="text"
+                    maxLength={200}
+                    value={btnValues[x.index] ?? ""}
+                    onChange={(e) =>
+                      setBtnValues((prev) => ({ ...prev, [x.index]: e.target.value }))
+                    }
+                    className="w-full min-h-[40px] rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 font-mono focus:border-[#B8892E] focus:outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
 
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-3">

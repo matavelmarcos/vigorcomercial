@@ -187,6 +187,7 @@ export async function sendTemplateMessage(
   language: string,
   options: {
     headerImageId?: string;
+    headerImageLink?: string;
     bodyParams?: Array<{ name: string; value: string }>;
     urlButtons?: Array<{ index: number; value: string }>;
   } = {}
@@ -200,10 +201,17 @@ export async function sendTemplateMessage(
     language: { code: language },
   };
   const components: Array<Record<string, unknown>> = [];
-  if (options.headerImageId) {
+  if (options.headerImageId || options.headerImageLink) {
     components.push({
       type: "header",
-      parameters: [{ type: "image", image: { id: options.headerImageId } }],
+      parameters: [
+        {
+          type: "image",
+          image: options.headerImageId
+            ? { id: options.headerImageId }
+            : { link: options.headerImageLink },
+        },
+      ],
     });
   }
   if (options.bodyParams?.length) {

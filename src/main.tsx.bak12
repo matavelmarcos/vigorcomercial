@@ -1,0 +1,10 @@
+import {createRoot} from 'react-dom/client';
+import App from './App.tsx';
+import MaintenanceApp from './components/MaintenanceApp.tsx';
+import './index.css';
+
+const isMaintenance = window.location.pathname.startsWith('/maintenance');
+
+createRoot(document.getElementById('root')!).render(
+  isMaintenance ? <MaintenanceApp /> : <App />
+);

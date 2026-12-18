@@ -614,80 +614,132 @@ async function deliver(
 }
 
 let processing = false;
-async function processQueue(): Promise<{ processed: boolean; reason?: string }> {
-  if (processing) return { processed: false, reason: "Fila já em processamento." };
-  if (!withinBusinessHours(new Date(), TZ)) {
-    return { processed: false, reason: "Fora do horário comercial." };
+type QueueResult = { processed: boolean; reason?: string };
+
+// Cada canal tem a sua própria fila e o seu próprio ritmo. Assim, uma campanha longa de
+// WhatsApp não atrasa uma campanha curta de e-mail. Dentro do mesmo canal, a ordem de
+// criação mantém-se.
+const QUEUE_CHANNELS: Channel[] = ["whatsapp", "email", "sms"];
+const laneCheckedAt: Record<string, number> = {};
+
+// Segundos entre dois envios do mesmo canal. Pode mudar no .env (mínimo 5 segundos).
+function intervalSeconds(channel: Channel): number {
+  const fromEnv = (name: string, fallback: number): number => {
+    const value = Number(process.env[name]);
+    return Number.isFinite(value) && value >= 5 ? value : fallback;
+  };
+  if (channel === "whatsapp") return fromEnv("SEND_INTERVAL_WHATSAPP_SECONDS", 11);
+  if (channel === "email") return fromEnv("SEND_INTERVAL_EMAIL_SECONDS", 15);
+  return fromEnv("SEND_INTERVAL_SMS_SECONDS", 30);
+}
+
+// Campanhas marcadas com priority (por exemplo envios de teste) passam à frente e ignoram o horário.
+function isUrgent(campaign: CampaignRecord): boolean {
+  return (campaign as CampaignRecord & { priority?: boolean }).priority === true;
+}
+
+// Envia o próximo destinatário da primeira campanha pendente de um canal.
+async function processLane(channel: Channel): Promise<QueueResult> {
+  const db = readDb();
+  const now = new Date();
+  const due = db.campaigns.filter(
+    (c) => c.channel === channel && c.status === "pending" && new Date(c.scheduledAt) <= now
+  );
+  if (due.length === 0) return { processed: false, reason: "Sem campanhas pendentes." };
+  const open = withinBusinessHours(now, TZ);
+  const campaign = due.find(isUrgent) ?? (open ? due[0] : undefined);
+  if (!campaign) return { processed: false, reason: "Fora do horário comercial." };
+
+  const nextRecipient = () =>
+    campaign.recipients.find((r) => !r.sent && !r.failed && !r.skipped);
+  let recipient = nextRecipient();
+  let skippedAny = false;
+  // Quem cancelou as comunicações é ignorado já, sem esperar pelo intervalo seguinte.
+  while (recipient && isOptedOut(db, campaign.channel, recipient.address)) {
+    recipient.skipped = true;
+    appendLog(db, campaign.id, recipient.address, "ignorado_opt_out");
+    skippedAny = true;
+    recipient = nextRecipient();
   }
+  if (!recipient) {
+    campaign.status = "completed";
+    writeDb(db);
+    return skippedAny ? { processed: true } : { processed: false, reason: "Campanha concluída." };
+  }
+
+  try {
+    const result = (await deliver(campaign, recipient.address, db)) as
+      | { messages?: Array<{ message_status?: string }> }
+      | null
+      | undefined;
+    recipient.sent = true;
+    const held = result?.messages?.some(
+      (m) => m.message_status === "held_for_quality_assessment"
+    );
+    appendLog(
+      db,
+      campaign.id,
+      recipient.address,
+      "enviado",
+      held
+        ? "Aceite pela Meta, mas retida para avaliação de qualidade do modelo. Pode demorar a chegar."
+        : ""
+    );
+  } catch (err) {
+    recipient.failed = true;
+    // Se um envio WhatsApp falhou, não confiamos mais neste modelo até a Meta confirmar de novo.
+    if (
+      campaign.channel === "whatsapp" &&
+      campaign.templateName &&
+      campaign.templateLang
+    ) {
+      markTemplateStale(db, campaign.templateName, campaign.templateLang);
+    }
+    appendLog(
+      db,
+      campaign.id,
+      recipient.address,
+      "falhou",
+      err instanceof Error ? err.message : "Erro desconhecido"
+    );
+  }
+  if (!nextRecipient()) campaign.status = "completed";
+  writeDb(db);
+  return { processed: true };
+}
+
+// Quando nada sai, mostra o motivo mais útil (o horário diz mais do que "sem campanhas").
+function rank(reason: string | undefined): number {
+  if (reason === "Fora do horário comercial.") return 3;
+  if (reason === "Campanha concluída.") return 2;
+  if (reason === "Sem campanhas pendentes.") return 1;
+  return reason ? 4 : 0;
+}
+
+// force = true (botão "Processar ciclo"): um envio por canal, já.
+// force = false (temporizador): cada canal só avança quando o seu intervalo passou.
+async function processQueue(force: boolean = true): Promise<QueueResult> {
+  if (processing) return { processed: false, reason: "Fila já em processamento." };
   processing = true;
   try {
-    const db = readDb();
-    const campaign = db.campaigns.find(
-      (c) => c.status === "pending" && new Date(c.scheduledAt) <= new Date()
-    );
-    if (!campaign) return { processed: false, reason: "Sem campanhas pendentes." };
-    const recipient = campaign.recipients.find(
-      (r) => !r.sent && !r.failed && !r.skipped
-    );
-    if (!recipient) {
-      campaign.status = "completed";
-      writeDb(db);
-      return { processed: false, reason: "Campanha concluída." };
-    }
-    if (isOptedOut(db, campaign.channel, recipient.address)) {
-      recipient.skipped = true;
-      appendLog(db, campaign.id, recipient.address, "ignorado_opt_out");
-      if (!campaign.recipients.some((r) => !r.sent && !r.failed && !r.skipped)) {
-        campaign.status = "completed";
+    let processed = false;
+    let reason: string | undefined;
+    for (const channel of QUEUE_CHANNELS) {
+      const nowMs = Date.now();
+      if (!force && nowMs - (laneCheckedAt[channel] ?? 0) < intervalSeconds(channel) * 1000) {
+        continue;
       }
-      writeDb(db);
-      return { processed: true };
-    }
-    try {
-      const result = (await deliver(campaign, recipient.address, db)) as
-        | { messages?: Array<{ message_status?: string }> }
-        | null
-        | undefined;
-      recipient.sent = true;
-      const held = result?.messages?.some(
-        (m) => m.message_status === "held_for_quality_assessment"
-      );
-      appendLog(
-        db,
-        campaign.id,
-        recipient.address,
-        "enviado",
-        held
-          ? "Aceite pela Meta, mas retida para avaliação de qualidade do modelo. Pode demorar a chegar."
-          : ""
-      );
-    } catch (err) {
-      recipient.failed = true;
-      // Se um envio WhatsApp falhou, não confiamos mais neste modelo até a Meta confirmar de novo.
-      if (
-        campaign.channel === "whatsapp" &&
-        campaign.templateName &&
-        campaign.templateLang
-      ) {
-        markTemplateStale(db, campaign.templateName, campaign.templateLang);
+      laneCheckedAt[channel] = nowMs;
+      try {
+        const result = await processLane(channel);
+        if (result.processed) processed = true;
+        else if (rank(result.reason) > rank(reason)) reason = result.reason;
+      } catch (err) {
+        console.error("Erro na fila:", err);
+        reason = "Erro interno ao processar fila.";
       }
-      appendLog(
-        db,
-        campaign.id,
-        recipient.address,
-        "falhou",
-        err instanceof Error ? err.message : "Erro desconhecido"
-      );
     }
-    const remaining = campaign.recipients.some(
-      (r) => !r.sent && !r.failed && !r.skipped
-    );
-    if (!remaining) campaign.status = "completed";
-    writeDb(db);
-    return { processed: true };
-  } catch (err) {
-    console.error("Erro na fila:", err);
-    return { processed: false, reason: "Erro interno ao processar fila." };
+    return processed ? { processed: true } : { processed: false, reason };
   } finally {
     processing = false;
   }
@@ -2046,8 +2098,8 @@ async function startServer(): Promise<void> {
   }
 
   setInterval(() => {
-    void processQueue();
-  }, 30 * 1000);
+    void processQueue(false);
+  }, 1000);
 
   startBirthdayJob(birthdayDeps);
 

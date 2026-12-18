@@ -638,6 +638,106 @@ function isUrgent(campaign: CampaignRecord): boolean {
   return (campaign as CampaignRecord & { priority?: boolean }).priority === true;
 }
 
+// ---------- Limite diário do WhatsApp ----------
+// A Meta limita quantas pessoas diferentes podem receber mensagens iniciadas pela empresa
+// em 24 horas seguidas. O app conta os envios das últimas 24 horas e, ao chegar ao limite,
+// deixa a campanha em espera: retoma sozinho à medida que os envios mais antigos saem da janela.
+const USAGE_FILE = path.join(__dirname, "whatsapp-usage.json");
+const USAGE_WINDOW_MS = 24 * 60 * 60 * 1000;
+type UsageEntry = { a: string; t: number };
+let usageCache: UsageEntry[] | null = null;
+let limitCache: { value: number; at: number } | null = null;
+let limitWarnedAt = 0;
+
+// Primeira vez: trata os envios WhatsApp já feitos (campanhas recentes) como feitos agora.
+// É a opção prudente: no pior caso, espera-se até 24 horas.
+function seedUsageFromCampaigns(): UsageEntry[] {
+  const now = Date.now();
+  const entries: UsageEntry[] = [];
+  const seen = new Set<string>();
+  for (const c of readDb().campaigns) {
+    if (c.channel !== "whatsapp") continue;
+    const recent = c.status === "pending" || now - Date.parse(c.createdAt) < 2 * USAGE_WINDOW_MS;
+    if (!recent) continue;
+    for (const r of c.recipients) {
+      if (r.sent && !seen.has(r.address)) {
+        seen.add(r.address);
+        entries.push({ a: r.address, t: now });
+      }
+    }
+  }
+  return entries;
+}
+
+function saveUsage(): void {
+  const cutoff = Date.now() - USAGE_WINDOW_MS - 60 * 60 * 1000;
+  usageCache = (usageCache ?? []).filter((e) => e.t >= cutoff);
+  const tmp = `${USAGE_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ sends: usageCache }), { mode: 0o600 });
+  fs.renameSync(tmp, USAGE_FILE);
+}
+
+function readUsage(): UsageEntry[] {
+  if (usageCache) return usageCache;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(USAGE_FILE, "utf8")) as { sends?: UsageEntry[] };
+    usageCache = Array.isArray(parsed.sends)
+      ? parsed.sends.filter((e) => e && typeof e.a === "string" && typeof e.t === "number")
+      : [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    usageCache = seedUsageFromCampaigns();
+    saveUsage();
+  }
+  return usageCache;
+}
+
+function usedLast24h(): Set<string> {
+  const since = Date.now() - USAGE_WINDOW_MS;
+  return new Set(readUsage().filter((e) => e.t >= since).map((e) => e.a));
+}
+
+function recordWhatsappSend(address: string): void {
+  readUsage().push({ a: address, t: Date.now() });
+  saveUsage();
+}
+
+function tierToNumber(tier: unknown): number {
+  if (tier === "TIER_UNLIMITED") return Infinity;
+  const match = /^TIER_(\d+)(K)?$/.exec(String(tier));
+  if (match) return Number(match[1]) * (match[2] ? 1000 : 1);
+  return 250; // nível desconhecido: assume o mais baixo
+}
+
+// Quantas pessoas diferentes podem receber mensagem em 24 horas.
+// WHATSAPP_DAILY_LIMIT no .env fixa o valor; senão pergunta à Meta (de 30 em 30 minutos)
+// e usa 95% do nível, para deixar margem.
+async function whatsappDailyBudget(): Promise<number> {
+  const override = Number(process.env.WHATSAPP_DAILY_LIMIT);
+  if (Number.isFinite(override) && override > 0) return override;
+  if (limitCache && Date.now() - limitCache.at < 30 * 60 * 1000) return limitCache.value;
+  let value = limitCache?.value ?? Math.floor(250 * 0.95);
+  try {
+    const { WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID } = process.env;
+    if (WHATSAPP_TOKEN && WHATSAPP_PHONE_NUMBER_ID) {
+      const version = process.env.WHATSAPP_API_VERSION || "v25.0";
+      const response = await fetch(
+        `https://graph.facebook.com/${version}/${WHATSAPP_PHONE_NUMBER_ID}?fields=messaging_limit_tier`,
+        { headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } }
+      );
+      const data = (await response.json()) as { messaging_limit_tier?: string };
+      if (response.ok && data.messaging_limit_tier) {
+        const tier = tierToNumber(data.messaging_limit_tier);
+        value = Number.isFinite(tier) ? Math.max(1, Math.floor(tier * 0.95)) : Infinity;
+      }
+    }
+  } catch {
+    // Sem resposta da Meta: mantém o último valor conhecido (ou o nível mais baixo).
+  }
+  limitCache = { value, at: Date.now() };
+  return value;
+}
+
 // Envia o próximo destinatário da primeira campanha pendente de um canal.
 async function processLane(channel: Channel): Promise<QueueResult> {
   const db = readDb();
@@ -667,12 +767,36 @@ async function processLane(channel: Channel): Promise<QueueResult> {
     return skippedAny ? { processed: true } : { processed: false, reason: "Campanha concluída." };
   }
 
+  if (channel === "whatsapp") {
+    const budget = await whatsappDailyBudget();
+    const used = usedLast24h();
+    if (!used.has(recipient.address) && used.size >= budget) {
+      if (Date.now() - limitWarnedAt > 30 * 60 * 1000) {
+        limitWarnedAt = Date.now();
+        console.log(
+          `WhatsApp: limite diário atingido (${used.size}/${budget}). A campanha fica em espera e continua sozinha quando houver vagas.`
+        );
+      }
+      return {
+        processed: false,
+        reason: `Limite diário do WhatsApp atingido (${used.size}/${budget}). Continua sozinho quando houver vagas.`,
+      };
+    }
+  }
+
   try {
     const result = (await deliver(campaign, recipient.address, db)) as
       | { messages?: Array<{ message_status?: string }> }
       | null
       | undefined;
     recipient.sent = true;
+    if (channel === "whatsapp") {
+      try {
+        recordWhatsappSend(recipient.address);
+      } catch (error) {
+        console.error("Não foi possível registar o envio no contador diário:", error);
+      }
+    }
     const held = result?.messages?.some(
       (m) => m.message_status === "held_for_quality_assessment"
     );

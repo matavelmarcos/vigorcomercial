@@ -17,6 +17,7 @@ import {
   removeBirthdayImage,
   saveBirthdayImage,
 } from "./templateImages";
+import { nextAllowedTime, withinBusinessHours } from "./src/lib/messagingRules.ts";
 
 export interface BirthdaySettings {
   enabled: boolean;
@@ -467,6 +468,36 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
       const db = deps.readDb();
       const stamp = Date.now();
       const nowIso = new Date().toISOString();
+      // O teste sai daqui a 2 minutos. O horário de atendimento mantém-se: se esse momento
+      // já estiver fora do horário, o teste sai na próxima abertura.
+      const requestedAt = new Date(Date.now() + 2 * 60 * 1000);
+      let sendAt = requestedAt;
+      let outsideHours = false;
+      try {
+        if (!withinBusinessHours(requestedAt, "Africa/Maputo")) {
+          outsideHours = true;
+          sendAt = nextAllowedTime(requestedAt, "Africa/Maputo");
+        }
+      } catch {
+        // Sem próximo horário encontrado: mantém a hora pedida.
+      }
+      const sendIso = sendAt.toISOString();
+      const clockOnly = new Intl.DateTimeFormat("pt-PT", {
+        timeZone: "Africa/Maputo",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+      const clockWithDay = new Intl.DateTimeFormat("pt-PT", {
+        timeZone: "Africa/Maputo",
+        weekday: "long",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+      const testMessage = outsideHours
+        ? `Teste agendado, mas fora do horário de atendimento: só sai ${clockWithDay.format(sendAt)}. O resultado aparece em Relatórios.`
+        : `Teste agendado para as ${clockOnly.format(sendAt)} (hora de Maputo). O resultado aparece em Relatórios.`;
       let campaign: CampaignRecord;
       if (body.channel === "whatsapp") {
         const phone = deps.toE164(address);
@@ -486,7 +517,7 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
           message: `Teste de aniversário (modelo ${templateName})`,
           subject: "Teste de aniversário",
           recipients: [{ address: phone.phone, sent: false, failed: false }],
-          scheduledAt: nowIso,
+          scheduledAt: sendIso,
           status: "pending",
           createdAt: nowIso,
           templateName,
@@ -510,7 +541,7 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
           message: message.replace(/\{nome\}/g, () => "Cliente"),
           subject: `[Teste] ${subject}`,
           recipients: [{ address: email, sent: false, failed: false }],
-          scheduledAt: nowIso,
+          scheduledAt: sendIso,
           status: "pending",
           createdAt: nowIso,
         };
@@ -534,7 +565,7 @@ export function registerBirthdayRoutes(app: Express, deps: BirthdayDeps): void {
       res.status(201).json({
         id: campaign.id,
         message:
-          "Teste colocado em fila. Só é enviado dentro do horário de atendimento; o resultado aparece em Relatórios.",
+          testMessage,
       });
     } catch {
       res.status(500).json({ error: "Não foi possível criar o teste." });

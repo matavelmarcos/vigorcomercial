@@ -38,6 +38,7 @@ import {
   withinBusinessHours,
   nextAllowedTime,
   getBusinessSchedule,
+  formatResumeTime,
   type Channel,
 } from "../lib/messagingRules";
 import type { CreateCampaignResponse, StatusResponse } from "../types/api";
@@ -50,6 +51,14 @@ type EmailBlock =
   | { id: string; kind: "main" }
   | { id: string; kind: "text"; text: string }
   | { id: string; kind: "image"; file: File; url: string };
+
+interface CapacityResponse {
+  newCount: number;
+  remaining: number | null;
+  overflow: number;
+  firstFreeAt: string | null;
+  tooLong: boolean;
+}
 
 const MAX_EMAIL_IMAGES = 6;
 const MAX_EMAIL_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -139,6 +148,7 @@ export function CampaignComposer({
   const [subject, setSubject] = useState("Mensagem da Vigor Comercial Lda");
   const [message, setMessage] = useState(DEFAULT_SAMPLE_MESSAGE);
   const [clearedMessage, setClearedMessage] = useState<string | null>(null);
+  const [capacityWarning, setCapacityWarning] = useState<CapacityResponse | null>(null);
   const [recipientsRaw, setRecipientsRaw] = useState("");
   const [scheduleEnabled, setScheduleEnabled] = useState(true);
   const [scheduledLocal, setScheduledLocal] = useState("");
@@ -487,10 +497,11 @@ export function CampaignComposer({
     return { blocks, plainText };
   }
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
+  async function handleSubmit(event: FormEvent | null, skipCapacityCheck: boolean = false) {
+    event?.preventDefault();
     setError(null);
     setCreatedResult(null);
+    setCapacityWarning(null);
 
     if (channel === "whatsapp") {
       if (!selectedTemplate) {
@@ -541,6 +552,23 @@ export function CampaignComposer({
         "Confirme que todos os destinatários autorizaram comunicações por este canal."
       );
       return;
+    }
+
+    if (channel === "whatsapp" && !skipCapacityCheck) {
+      try {
+        const capacity = await apiRequest<CapacityResponse>("/api/whatsapp/capacity", {
+          method: "POST",
+          body: { recipients: recipientsToSend },
+          token,
+          onUnauthorized,
+        });
+        if (capacity.overflow > 0) {
+          setCapacityWarning(capacity);
+          return;
+        }
+      } catch {
+        // Se a verificação falhar, a campanha segue e o servidor controla o ritmo.
+      }
     }
 
     setSubmitting(true);
@@ -1274,6 +1302,42 @@ export function CampaignComposer({
             comunicações da Vigor Comercial Lda neste canal.
           </span>
         </label>
+
+        {capacityWarning && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 space-y-2.5"
+          >
+            <p className="font-semibold">Limite diário do WhatsApp</p>
+            <p className="text-xs leading-relaxed">
+              Restam {capacityWarning.remaining ?? 0} envios dentro do limite de 24 horas.
+              Esta campanha tem {capacityWarning.newCount} contacto(s) novo(s):{" "}
+              {Math.max(0, capacityWarning.newCount - capacityWarning.overflow)} seguem agora
+              e {capacityWarning.overflow} ficam em espera
+              {capacityWarning.firstFreeAt
+                ? `, com a primeira vaga ${formatResumeTime(capacityWarning.firstFreeAt, timeZone)}`
+                : ""}
+              . A campanha continua sozinha
+              {capacityWarning.tooLong ? " e vai demorar mais de um dia" : ""}.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSubmit(null, true)}
+                className="min-h-[40px] rounded-lg bg-[#B8892E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#A47620] cursor-pointer"
+              >
+                Continuar mesmo assim
+              </button>
+              <button
+                type="button"
+                onClick={() => setCapacityWarning(null)}
+                className="min-h-[40px] rounded-lg border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
 
         <div
           className={`grid grid-cols-1 gap-3 pt-1 ${

@@ -40,6 +40,7 @@ import {
   getDefaultHoursTable,
   parseHoursTable,
   setBusinessHours,
+  formatResumeTime,
 } from "./src/lib/messagingRules.ts";
 import type {
   Channel,
@@ -638,6 +639,12 @@ function isUrgent(campaign: CampaignRecord): boolean {
   return (campaign as CampaignRecord & { priority?: boolean }).priority === true;
 }
 
+// Campanhas de parabéns passam à frente das outras (mas respeitam o horário)
+// e podem usar as vagas diárias reservadas.
+function isBirthday(campaign: CampaignRecord): boolean {
+  return (campaign as CampaignRecord & { birthday?: boolean }).birthday === true;
+}
+
 // ---------- Limite diário do WhatsApp ----------
 // A Meta limita quantas pessoas diferentes podem receber mensagens iniciadas pela empresa
 // em 24 horas seguidas. O app conta os envios das últimas 24 horas e, ao chegar ao limite,
@@ -702,6 +709,61 @@ function recordWhatsappSend(address: string): void {
   saveUsage();
 }
 
+// Vagas diárias reservadas aos parabéns: as campanhas normais não as usam.
+// WHATSAPP_BIRTHDAY_RESERVE no .env muda o valor (0 desliga a reserva).
+function birthdayReserve(budget: number): number {
+  if (!Number.isFinite(budget)) return 0;
+  const wanted = Number(process.env.WHATSAPP_BIRTHDAY_RESERVE ?? 20);
+  const reserve = Number.isFinite(wanted) && wanted >= 0 ? Math.floor(wanted) : 20;
+  return Math.min(reserve, Math.floor(budget / 2));
+}
+
+// Quando abre a vaga número "needed": cada pessoa conta até 24 h depois do seu último envio.
+function slotFreeAt(needed: number): number | null {
+  const since = Date.now() - USAGE_WINDOW_MS;
+  const last = new Map<string, number>();
+  for (const e of readUsage()) {
+    if (e.t >= since && e.t > (last.get(e.a) ?? 0)) last.set(e.a, e.t);
+  }
+  const expiries = Array.from(last.values()).sort((a, b) => a - b);
+  const index = Math.floor(needed) - 1;
+  if (index < 0 || index >= expiries.length) return null;
+  return expiries[index] + USAGE_WINDOW_MS;
+}
+
+// Se a vaga abrir fora do horário de atendimento, o envio só retoma na abertura seguinte.
+function effectiveResume(ms: number): number {
+  const at = new Date(ms);
+  if (withinBusinessHours(at, TZ)) return ms;
+  try {
+    return nextAllowedTime(at, TZ).getTime();
+  } catch {
+    return ms;
+  }
+}
+
+async function whatsappLimitInfo() {
+  const budget = await whatsappDailyBudget();
+  const used = usedLast24h().size;
+  const reserve = birthdayReserve(budget);
+  const allowed = budget - reserve;
+  const blocked = Number.isFinite(allowed) && used >= allowed;
+  let resumesAt: string | null = null;
+  if (blocked) {
+    const free = slotFreeAt(used - allowed + 1);
+    if (free !== null) resumesAt = new Date(effectiveResume(free)).toISOString();
+  }
+  return {
+    budget: Number.isFinite(budget) ? budget : null,
+    allowed: Number.isFinite(allowed) ? allowed : null,
+    used,
+    remaining: Number.isFinite(allowed) ? Math.max(0, allowed - used) : null,
+    reserve,
+    blocked,
+    resumesAt,
+  };
+}
+
 function tierToNumber(tier: unknown): number {
   if (tier === "TIER_UNLIMITED") return Infinity;
   const match = /^TIER_(\d+)(K)?$/.exec(String(tier));
@@ -747,7 +809,10 @@ async function processLane(channel: Channel): Promise<QueueResult> {
   );
   if (due.length === 0) return { processed: false, reason: "Sem campanhas pendentes." };
   const open = withinBusinessHours(now, TZ);
-  const campaign = due.find(isUrgent) ?? (open ? due[0] : undefined);
+  const campaign =
+    due.find(isUrgent) ??
+    (open ? due.find(isBirthday) : undefined) ??
+    (open ? due[0] : undefined);
   if (!campaign) return { processed: false, reason: "Fora do horário comercial." };
 
   const nextRecipient = () =>
@@ -770,16 +835,20 @@ async function processLane(channel: Channel): Promise<QueueResult> {
   if (channel === "whatsapp") {
     const budget = await whatsappDailyBudget();
     const used = usedLast24h();
-    if (!used.has(recipient.address) && used.size >= budget) {
+    const allowed = isBirthday(campaign) ? budget : budget - birthdayReserve(budget);
+    if (!used.has(recipient.address) && used.size >= allowed) {
+      const free = slotFreeAt(used.size - allowed + 1);
+      const resume =
+        free !== null ? ` Retoma ${formatResumeTime(effectiveResume(free), TZ)}.` : "";
       if (Date.now() - limitWarnedAt > 30 * 60 * 1000) {
         limitWarnedAt = Date.now();
         console.log(
-          `WhatsApp: limite diário atingido (${used.size}/${budget}). A campanha fica em espera e continua sozinha quando houver vagas.`
+          `WhatsApp: limite diário atingido (${used.size}/${allowed}). A campanha fica em espera.${resume}`
         );
       }
       return {
         processed: false,
-        reason: `Limite diário do WhatsApp atingido (${used.size}/${budget}). Continua sozinho quando houver vagas.`,
+        reason: `Limite diário do WhatsApp atingido (${used.size}/${allowed}).${resume}`,
       };
     }
   }
@@ -1516,8 +1585,9 @@ app.post("/api/notifications/test", async (_req: Request, res: Response) => {
   }
 });
 
-app.get("/api/status", (req: Request, res: Response) => {
+app.get("/api/status", async (req: Request, res: Response) => {
   const db = readDb();
+  const whatsappLimit = await whatsappLimitInfo().catch(() => null);
   const now = new Date();
   const openNow = withinBusinessHours(now, TZ);
   let nextOpenIso: string | null = null;
@@ -1533,6 +1603,7 @@ app.get("/api/status", (req: Request, res: Response) => {
     isWithinBusinessHours: openNow,
     nextAllowedTime: nextOpenIso,
     hours: getHoursSummary(),
+    whatsappLimit,
     campaigns: db.campaigns.length,
     pendingCampaigns: db.campaigns.filter((c) => c.status === "pending").length,
     optOutsCount: db.optOuts.length,
@@ -1558,6 +1629,46 @@ app.get("/api/status", (req: Request, res: Response) => {
       publicBaseUrlConfigured: Boolean(process.env.PUBLIC_BASE_URL),
     },
   });
+});
+
+// Antes de criar uma campanha WhatsApp: quantos contactos cabem no limite das 24 horas.
+app.post("/api/whatsapp/capacity", async (req: Request, res: Response) => {
+  try {
+    const input = (req.body as { recipients?: unknown } | undefined)?.recipients;
+    const list = Array.isArray(input) ? input : [];
+    const info = await whatsappLimitInfo();
+    const used = usedLast24h();
+    const db = readDb();
+    const fresh = new Set<string>();
+    for (const raw of list) {
+      if (typeof raw !== "string") continue;
+      const address = raw.trim();
+      if (!address || used.has(address) || isOptedOut(db, "whatsapp", address)) continue;
+      fresh.add(address);
+    }
+    const allowed = info.allowed;
+    if (allowed === null) {
+      res.json({ newCount: fresh.size, remaining: null, overflow: 0, firstFreeAt: null, tooLong: false });
+      return;
+    }
+    const remaining = Math.max(0, allowed - used.size);
+    const overflow = Math.max(0, fresh.size - remaining);
+    let firstFreeAt: string | null = null;
+    if (overflow > 0) {
+      const needed = remaining === 0 ? used.size - allowed + 1 : 1;
+      const free = slotFreeAt(needed) ?? Date.now() + USAGE_WINDOW_MS;
+      firstFreeAt = new Date(effectiveResume(free)).toISOString();
+    }
+    res.json({
+      newCount: fresh.size,
+      remaining,
+      overflow,
+      firstFreeAt,
+      tooLong: overflow > allowed,
+    });
+  } catch {
+    res.status(500).json({ error: "Não foi possível verificar o limite diário." });
+  }
 });
 
 // --- Modelos do WhatsApp ---

@@ -42,6 +42,15 @@ export interface StatusResponse {
   optOutsCount: number;
   logsCount: number;
   providers: ProvidersStatus;
+  whatsappLimit?: {
+    budget: number | null;
+    allowed: number | null;
+    used: number;
+    remaining: number | null;
+    reserve: number;
+    blocked: boolean;
+    resumesAt: string | null;
+  } | null;
 }
 
 export interface CampaignSummary {

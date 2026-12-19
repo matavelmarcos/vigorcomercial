@@ -328,6 +328,7 @@ export function runBirthdayJob(deps: BirthdayDeps): number {
   }
 
   if (campaigns.length === 0) return 0;
+  for (const c of campaigns) Object.assign(c, { birthday: true });
   db.campaigns.push(...campaigns);
   deps.writeDb(db);
   writeState(file, { settings: s, sent: Array.from(sent) });

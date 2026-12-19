@@ -362,3 +362,24 @@ export function getHoursSummary(): { weekdays: string; saturday: string; sunday:
   ).join(" / ");
   return { weekdays, saturday: hoursOf("Sat"), sunday: hoursOf("Sun") };
 }
+
+// "às 14:35" se for hoje, "a 20/12 às 03:10" se for outro dia (no fuso indicado).
+export function formatResumeTime(
+  when: Date | string | number,
+  timeZone: string = "Africa/Maputo"
+): string {
+  const date = new Date(when);
+  const dayKey = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(d);
+  const time = new Intl.DateTimeFormat("pt-PT", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+  if (dayKey(date) === dayKey(new Date())) return `às ${time}`;
+  const day = new Intl.DateTimeFormat("pt-PT", {
+    timeZone,
+    day: "2-digit",
+    month: "2-digit",
+  }).format(date);
+  return `a ${day} às ${time}`;
+}

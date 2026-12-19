@@ -14,7 +14,7 @@ import {
   Cake,
 } from "lucide-react";
 import { apiRequest } from "./lib/apiClient";
-import { getBusinessSchedule } from "./lib/messagingRules";
+import { getBusinessSchedule, formatResumeTime } from "./lib/messagingRules";
 import { BrandLogo } from "./components/BrandLogo";
 import { AuthGate } from "./components/AuthGate";
 import { CampaignsView } from "./components/CampaignsView";
@@ -375,6 +375,21 @@ export default function App() {
               </div>
             </div>
           </div>
+
+          {(activeTab === "compose" || activeTab === "campaigns") &&
+            status?.whatsappLimit?.blocked && (
+              <div
+                role="status"
+                className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+              >
+                Limite diário do WhatsApp atingido ({status.whatsappLimit.used}/
+                {status.whatsappLimit.allowed ?? "∞"}). As mensagens ficam em espera
+                {status.whatsappLimit.resumesAt
+                  ? ` e retomam ${formatResumeTime(status.whatsappLimit.resumesAt, status.timeZone)}`
+                  : ""}
+                .
+              </div>
+            )}
 
           {activeTab === "compose" && (
             <CampaignComposer

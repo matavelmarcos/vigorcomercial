@@ -1671,6 +1671,155 @@ app.post("/api/whatsapp/capacity", async (req: Request, res: Response) => {
   }
 });
 
+// --- Manutenção dos dados (data.json) ---
+// Só campanhas e relatórios se apagam. Cancelamentos, login, modelos, o contador diário
+// do WhatsApp (whatsapp-usage.json) e o registo dos parabéns (birthdays.json) ficam.
+
+function hasUnsentRecipients(campaign: CampaignRecord): boolean {
+  return (
+    campaign.status === "pending" &&
+    campaign.recipients.some((r) => !r.sent && !r.failed && !r.skipped)
+  );
+}
+
+// Apaga as imagens guardadas de uma campanha de e-mail (ou de todas, sem id).
+function removeCampaignFiles(campaignId?: string): void {
+  const dir = path.join(__dirname, "template-images", "email");
+  try {
+    const exact = campaignId
+      ? new RegExp(
+          `^${campaignId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(-i\\d+)?\\.(jpg|png)$`
+        )
+      : /^VIG-.*\.(jpg|png)$/;
+    for (const name of fs.readdirSync(dir)) {
+      if (exact.test(name)) fs.unlinkSync(path.join(dir, name));
+    }
+  } catch {
+    // Sem imagens guardadas.
+  }
+}
+
+const BUSY_MESSAGE =
+  "A fila está a enviar neste momento. Tente outra vez dentro de alguns segundos.";
+
+app.get("/api/data-tools/summary", (_req: Request, res: Response) => {
+  try {
+    const db = readDb();
+    let fileBytes = 0;
+    try {
+      fileBytes = fs.statSync(DB_FILE).size;
+    } catch {
+      fileBytes = 0;
+    }
+    res.json({
+      campaigns: db.campaigns.length,
+      pending: db.campaigns.filter(hasUnsentRecipients).length,
+      logs: db.logs.length,
+      optOuts: db.optOuts.length,
+      fileBytes,
+    });
+  } catch {
+    res.status(500).json({ error: "Não foi possível ler os dados." });
+  }
+});
+
+app.get("/api/data-tools/campaigns/:id", (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id).trim();
+    const db = readDb();
+    const campaign = db.campaigns.find((c) => c.id === id);
+    if (!campaign) {
+      res.status(404).json({ error: "Não existe nenhuma campanha com esse ID." });
+      return;
+    }
+    res.json({
+      id: campaign.id,
+      channel: campaign.channel,
+      status: campaign.status,
+      createdAt: campaign.createdAt,
+      scheduledAt: campaign.scheduledAt,
+      recipients: campaign.recipients.length,
+      sent: campaign.recipients.filter((r) => r.sent).length,
+      logs: db.logs.filter((l) => l.campaignId === id).length,
+      preview: campaign.message.slice(0, 80),
+      hasPending: hasUnsentRecipients(campaign),
+    });
+  } catch {
+    res.status(500).json({ error: "Não foi possível procurar a campanha." });
+  }
+});
+
+app.delete("/api/data-tools/campaigns/:id", (req: Request, res: Response) => {
+  if (processing) {
+    res.status(409).json({ error: BUSY_MESSAGE });
+    return;
+  }
+  try {
+    const id = String(req.params.id).trim();
+    const db = readDb();
+    const campaign = db.campaigns.find((c) => c.id === id);
+    if (!campaign) {
+      res.status(404).json({ error: "Não existe nenhuma campanha com esse ID." });
+      return;
+    }
+    if (hasUnsentRecipients(campaign) && req.query.force !== "1") {
+      res.status(409).json({
+        error:
+          "Esta campanha ainda tem mensagens por enviar. Cancele-a primeiro ou confirme que quer apagá-la mesmo assim.",
+      });
+      return;
+    }
+    const logsBefore = db.logs.length;
+    db.campaigns = db.campaigns.filter((c) => c.id !== id);
+    db.logs = db.logs.filter((l) => l.campaignId !== id);
+    writeDb(db);
+    removeCampaignFiles(id);
+    res.json({ ok: true, removedLogs: logsBefore - db.logs.length });
+  } catch {
+    res.status(500).json({ error: "Não foi possível apagar a campanha." });
+  }
+});
+
+app.post("/api/data-tools/clear", (req: Request, res: Response) => {
+  if (processing) {
+    res.status(409).json({ error: BUSY_MESSAGE });
+    return;
+  }
+  const body = (req.body || {}) as { confirm?: unknown; includePending?: unknown };
+  if (body.confirm !== "APAGAR") {
+    res.status(400).json({ error: "Escreva APAGAR para confirmar." });
+    return;
+  }
+  try {
+    const db = readDb();
+    const pending = db.campaigns.filter(hasUnsentRecipients).length;
+    if (pending > 0 && body.includePending !== true) {
+      res.status(409).json({
+        error: `Há ${pending} campanha(s) com mensagens por enviar. Marque a opção para as apagar também.`,
+      });
+      return;
+    }
+    const backupDir = path.join(__dirname, "backups", "manual");
+    fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupName = `before-clear-${stamp}.json`;
+    if (fs.existsSync(DB_FILE)) {
+      const backupFile = path.join(backupDir, backupName);
+      fs.copyFileSync(DB_FILE, backupFile);
+      fs.chmodSync(backupFile, 0o600);
+    }
+    const removedCampaigns = db.campaigns.length;
+    const removedLogs = db.logs.length;
+    db.campaigns = [];
+    db.logs = [];
+    writeDb(db);
+    removeCampaignFiles();
+    res.json({ ok: true, removedCampaigns, removedLogs, backup: backupName });
+  } catch {
+    res.status(500).json({ error: "Não foi possível limpar os dados." });
+  }
+});
+
 // --- Modelos do WhatsApp ---
 
 // Lista os modelos (a Meta é a fonte da verdade) e atualiza a cópia local.

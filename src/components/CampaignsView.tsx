@@ -1,3 +1,4 @@
+import { formatResumeTime } from "../lib/messagingRules";
 import { useState, useEffect, useCallback } from "react";
 import { Play, RefreshCw, Search, X, Ban } from "lucide-react";
 import { apiRequest } from "../lib/apiClient";
@@ -47,6 +48,43 @@ function formatDateTime(iso: string, timeZone: string): string {
   } catch {
     return iso;
   }
+}
+
+interface WindowStatus {
+  isWithinBusinessHours?: boolean;
+  nextAllowedTime?: string | null;
+  whatsappLimit?: { blocked: boolean; resumesAt: string | null } | null;
+}
+
+// Texto do cartão "Janela de envio": distingue o horário do limite diário do WhatsApp.
+function sendWindowState(status: WindowStatus | null | undefined, timeZone: string) {
+  if (!status) {
+    return { title: "A verificar...", detail: "", tone: "text-zinc-500" };
+  }
+  if (!status.isWithinBusinessHours) {
+    return {
+      title: "Fora do horário",
+      detail: status.nextAllowedTime
+        ? `Os envios abrem ${formatResumeTime(status.nextAllowedTime, timeZone)}.`
+        : "",
+      tone: "text-amber-700",
+    };
+  }
+  if (status.whatsappLimit?.blocked) {
+    const resume = status.whatsappLimit.resumesAt
+      ? `. Retoma ${formatResumeTime(status.whatsappLimit.resumesAt, timeZone)}`
+      : "";
+    return {
+      title: "Em horário, WhatsApp em espera",
+      detail: `Limite diário atingido${resume}. O e-mail continua a enviar.`,
+      tone: "text-amber-700",
+    };
+  }
+  return {
+    title: "Em horário comercial",
+    detail: "Envios a decorrer.",
+    tone: "text-emerald-700",
+  };
 }
 
 export function CampaignsView({
@@ -236,17 +274,19 @@ export function CampaignsView({
           <div className="text-xs font-medium text-zinc-500">
             Janela de envio
           </div>
-          <div
-            className={`mt-2 text-lg font-semibold ${
-              status?.isWithinBusinessHours
-                ? "text-emerald-700"
-                : "text-amber-700"
-            }`}
-          >
-            {status?.isWithinBusinessHours
-              ? "Em horário comercial"
-              : "Fora do horário"}
-          </div>
+          {(() => {
+            const windowState = sendWindowState(status, timeZone);
+            return (
+              <>
+                <div className={`mt-2 text-lg font-semibold ${windowState.tone}`}>
+                  {windowState.title}
+                </div>
+                {windowState.detail && (
+                  <div className="mt-1 text-xs text-zinc-600">{windowState.detail}</div>
+                )}
+              </>
+            );
+          })()}
           <div className="mt-1 text-xs text-zinc-500 font-mono tabular-nums">
             {timeZone}
           </div>
